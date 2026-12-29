@@ -180,6 +180,9 @@ class ChaoxingController(
     var eveningLocation by mutableStateOf<EveningLocation?>(null)
         private set
 
+    /** 账号代次：登录/登出时递增，用于丢弃旧账号在途请求的回调，避免串号与 loading 卡死 */
+    private var sessionGeneration = 0
+
     init {
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
@@ -203,10 +206,13 @@ class ChaoxingController(
             when (val result = client.login(uname, password)) {
                 is CampusResult.Success -> {
                     loginBusy = false
+                    sessionGeneration++
                     account = result.data
                     stage = ChaoxingStage.Home
                     courses = emptyList()
                     notices = emptyList()
+                    coursesLoading = false
+                    noticesLoading = false
                     homeDataRequested = false
                     ensureHomeDataLoaded()
                 }
@@ -219,13 +225,19 @@ class ChaoxingController(
     }
 
     fun logout() {
+        // 同步作废旧账号会话：在途的课程/通知请求回来后不再写入状态
+        sessionGeneration++
+        coursesLoading = false
+        noticesLoading = false
         scope.launch {
             runCatching { client.logout() }
             account = null
             courses = emptyList()
             coursesError = null
+            coursesLoading = false
             notices = emptyList()
             noticesError = null
+            noticesLoading = false
             dialog = null
             timetable = null
             timetableError = null
@@ -266,8 +278,11 @@ class ChaoxingController(
         if (coursesLoading) return
         coursesLoading = true
         coursesError = null
+        val generation = sessionGeneration
         scope.launch {
-            when (val result = client.fetchCourses()) {
+            val result = client.fetchCourses()
+            if (generation != sessionGeneration) return@launch // 旧账号/已登出：丢弃回调
+            when (result) {
                 is CampusResult.Success -> {
                     courses = result.data
                     coursesLoading = false
@@ -284,8 +299,11 @@ class ChaoxingController(
         if (noticesLoading) return
         noticesLoading = true
         noticesError = null
+        val generation = sessionGeneration
         scope.launch {
-            when (val result = client.fetchNotices()) {
+            val result = client.fetchNotices()
+            if (generation != sessionGeneration) return@launch // 旧账号/已登出：丢弃回调
+            when (result) {
                 is CampusResult.Success -> notices = result.data
                 is CampusResult.Failure -> noticesError = result.message
             }
