@@ -94,6 +94,14 @@ fun ChaoxingFlow(client: ChaoxingClient, onBack: () -> Unit) {
             BackHandler { onBack() }
             HomeScreen(controller = controller, onBack = onBack)
         }
+        ChaoxingStage.Courses -> {
+            BackHandler { controller.back() }
+            CoursesScreen(controller = controller)
+        }
+        ChaoxingStage.Notices -> {
+            BackHandler { controller.back() }
+            NoticesScreen(controller = controller)
+        }
         is ChaoxingStage.Course -> {
             BackHandler { controller.back() }
             CourseScreen(controller = controller, stage = stage)
@@ -193,236 +201,6 @@ private fun LoginScreen(controller: ChaoxingController, onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 12.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomeScreen(controller: ChaoxingController, onBack: () -> Unit) {
-    val account = controller.account
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
-    ) {
-        item {
-            CampusTopBar(
-                title = "学习通",
-                subtitle = account?.let { "${it.name} · ${it.schoolName}" } ?: "已登录",
-                onBack = onBack,
-            )
-        }
-        item {
-            CampusCard(modifier = Modifier.padding(top = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = account?.name ?: "学习通用户",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = listOfNotNull(
-                                account?.schoolName?.takeIf { it.isNotBlank() },
-                                account?.uid?.let { "UID $it" },
-                            ).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { controller.logout() }) {
-                        Text("退出登录")
-                    }
-                }
-            }
-        }
-        item {
-            Spacer(modifier = Modifier.height(10.dp))
-            CampusCard(onClick = { controller.openTimetable() }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "教务课表",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "赤峰大学教务 · 本周课程与节次时间（学校 SSO 自动完成）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        text = "查看",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-        }
-        item {
-            CampusCard(
-                modifier = Modifier.padding(top = 8.dp),
-                onClick = { controller.openEveningCheck() },
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "晚点名打卡",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "赤峰大学智慧学工 · 查寝定位打卡（22:30–23:30，仅本人真实定位）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        text = "查看",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-        }
-        item {
-            Spacer(modifier = Modifier.height(6.dp))
-            SectionHeader(
-                title = "我的课程",
-                actionText = if (controller.coursesLoading) "刷新中…" else "刷新",
-                onAction = { controller.loadCourses() },
-            )
-        }
-        if (controller.coursesError != null) {
-            item {
-                CampusCard {
-                    Text(
-                        text = controller.coursesError.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { controller.loadCourses() }) { Text("重试") }
-                        OutlinedButton(onClick = { controller.logout() }) { Text("重新登录") }
-                    }
-                }
-            }
-        } else if (controller.coursesLoading && controller.courses.isEmpty()) {
-            item {
-                Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
-                }
-            }
-        } else if (controller.courses.isEmpty()) {
-            item {
-                CampusCard {
-                    Text(
-                        text = "没有查到在修课程。若刚开学尚未选课，可稍后刷新；若一直为空，请确认账号是否已加入班级。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        } else {
-            items(controller.courses, key = { it.courseId + "_" + it.classId }) { course ->
-                CampusCard(
-                    modifier = Modifier.padding(vertical = 4.dp),
-                    onClick = { controller.openCourse(course) },
-                ) {
-                    Text(
-                        text = course.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = listOf(course.teacher, course.className)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        item {
-            SectionHeader(
-                title = "收件箱 · 通知",
-                actionText = if (controller.noticesLoading) "加载中…" else "刷新",
-                onAction = { controller.loadNotices() },
-            )
-        }
-        when {
-            controller.noticesError != null -> {
-                item {
-                    CampusCard {
-                        Text(
-                            text = controller.noticesError.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
-            controller.notices.isEmpty() -> {
-                item {
-                    CampusCard {
-                        Text(
-                            text = if (controller.noticesLoading) "正在加载通知…" else "近 30 天没有通知。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            else -> {
-                items(controller.notices, key = { it.id }) { notice ->
-                    CampusCard(modifier = Modifier.padding(vertical = 4.dp)) {
-                        Text(
-                            text = notice.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (notice.content.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = notice.content,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (notice.timeMillis != null) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = formatDateTime(notice.timeMillis),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        item {
-            Text(
-                text = "只支持本人账号的课程查看与签到，不提供代签、自动签或模拟定位。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 14.dp, start = 4.dp, end = 4.dp),
             )
         }
     }
@@ -2138,7 +1916,7 @@ private fun readCurrentLocation(context: Context): Triple<Double, Double, String
     return Triple(location.latitude, location.longitude, address)
 }
 
-private fun formatDateTime(millis: Long?): String =
+internal fun formatDateTime(millis: Long?): String =
     millis?.let { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(it)) } ?: "--"
 
 private fun formatTimeOnly(millis: Long?): String =
