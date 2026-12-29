@@ -1396,11 +1396,11 @@ class ChaoxingClient(
 
     companion object {
         const val NATIVE_UA =
-            "Dalvik/2.1.0 (Linux; U; Android 15; TESTDEVICE Build/AQ3A.250226.002) (schild:000000000000)"
+            "Dalvik/2.1.0 (Linux; U; Android 15; Pixel 8 Build/AP4A.250105.002) (schild:000000000000)"
 
         /** 学习通 WebView / 学校 H5 页面 UA（教务 SSO 链路使用） */
         const val WEBVIEW_UA =
-            "Mozilla/5.0 (Linux; Android 15; TESTDEVICE Build/AQ3A.250226.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/150.0.7871.181 Mobile Safari/537.36"
+            "Mozilla/5.0 (Linux; Android 15; Pixel 8 Build/AP4A.250105.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/150.0.7871.181 Mobile Safari/537.36"
 
         private const val LOGIN_URL = "https://passport2.chaoxing.com/fanyalogin"
         private const val ACCOUNT_URL = "https://sso.chaoxing.com/apis/login/userLogin4Uname.do"
