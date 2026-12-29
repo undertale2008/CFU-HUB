@@ -218,12 +218,19 @@ data class ChaoxingJwTimetable(
     }
 }
 
-/** 智慧学工查寝打卡的一个定位范围点（batch.qdwz） */
+/**
+ * 智慧学工查寝打卡的一个定位范围（batch.qdwz，BD-09 百度坐标，与官方 H5 BMap 一致）。
+ * 官方 H5：path 非空时按多边形围栏判定（GeUtils.isPointInPolygon），否则按 (lng,lat) 为圆心、range 米为半径的圆判定。
+ */
 data class ChaoxingCheckRange(
     val lng: Double,
     val lat: Double,
     val radius: Double,
-)
+    /** 多边形围栏顶点（BD-09）；官方字段名 path，通常为空数组或省略 */
+    val path: List<ChaoxingGeoPoint> = emptyList(),
+) {
+    val isPolygon: Boolean get() = path.size >= 3
+}
 
 /** 智慧学工 · 晚点名（查寝定位打卡）当前状态 */
 data class ChaoxingEveningCheck(
@@ -246,6 +253,12 @@ data class ChaoxingEveningCheck(
     val photoStatus: String = "0",
     val photoRules: String = "",
     val ranges: List<ChaoxingCheckRange> = emptyList(),
+    /** qdwz 为空/解析失败/radius 缺失或 <=0 时的明确原因（ranges 非空时为空） */
+    val rangeError: String = "",
+    /** 服务器原始 qdwz 文本（诊断展示用，不提交） */
+    val rangeRaw: String = "",
+    /** 服务器原始 pzyq 文本（诊断展示用，不提交） */
+    val photoRaw: String = "",
     val alreadyChecked: Boolean = false,
     /** 已打卡结果的展示文案，如「今日已完成在寝签到」 */
     val resultText: String = "",

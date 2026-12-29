@@ -48,11 +48,18 @@ sealed interface ChaoxingStage {
     ) : ChaoxingStage
 }
 
-/** 晚点名打卡用的真实定位（系统定位 + 反查地址） */
+/** 晚点名打卡用的真实定位（系统主动定位得到的 WGS-84 坐标 + 精度/来源/时间 + 反查地址） */
 data class EveningLocation(
     val latitude: Double,
     val longitude: Double,
     val address: String,
+    /** 水平精度（米）；<= 0 表示系统未给出 */
+    val accuracyMeters: Float = 0f,
+    val provider: String = "",
+    /** 定位时间（Location.time，毫秒时间戳） */
+    val timeMillis: Long = 0L,
+    /** 无新鲜 fix 时回退到的缓存定位 */
+    val isCached: Boolean = false,
 )
 
 /** 已选待上传的作业图片（提交时压缩为 JPEG 后上传到学习通） */
@@ -170,6 +177,8 @@ class ChaoxingController(
     var eveningNoticeIsError by mutableStateOf(false)
         private set
     var eveningLocation by mutableStateOf<EveningLocation?>(null)
+        private set
+    var eveningLocating by mutableStateOf(false)
         private set
 
     init {
@@ -516,6 +525,7 @@ class ChaoxingController(
     fun openEveningCheck() {
         stage = ChaoxingStage.EveningCheck
         eveningNotice = null
+        eveningLocating = false
         if (eveningCheck == null && !eveningLoading) loadEveningCheck()
     }
 
@@ -532,9 +542,35 @@ class ChaoxingController(
         }
     }
 
-    fun updateEveningLocation(latitude: Double, longitude: Double, address: String) {
-        eveningLocation = EveningLocation(latitude, longitude, address)
+    fun beginEveningLocating() {
+        eveningLocating = true
         eveningNotice = null
+    }
+
+    fun endEveningLocating() {
+        eveningLocating = false
+    }
+
+    fun updateEveningLocation(
+        latitude: Double,
+        longitude: Double,
+        address: String,
+        accuracyMeters: Float = 0f,
+        provider: String = "",
+        timeMillis: Long = 0L,
+        isCached: Boolean = false,
+    ) {
+        eveningLocation = EveningLocation(
+            latitude = latitude,
+            longitude = longitude,
+            address = address,
+            accuracyMeters = accuracyMeters,
+            provider = provider,
+            timeMillis = timeMillis,
+            isCached = isCached,
+        )
+        eveningNotice = null
+        eveningLocating = false
     }
 
     fun setEveningNotice(message: String?, isError: Boolean) {

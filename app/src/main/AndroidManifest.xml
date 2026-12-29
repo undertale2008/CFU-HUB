@@ -12,6 +12,11 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
+    <!-- 需要检测并拉起官方学习通完成人脸识别/拍照上传（Android 11+ 包可见性） -->
+    <queries>
+        <package android:name="com.chaoxing.mobile" />
+    </queries>
+
     <application
         android:name=".CampusHubApplication"
         android:allowBackup="false"

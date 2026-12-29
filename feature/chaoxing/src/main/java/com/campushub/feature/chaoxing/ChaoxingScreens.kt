@@ -63,12 +63,14 @@ import com.campushub.core.designsystem.SectionHeader
 import com.campushub.service.chaoxing.protocol.ChaoxingActivity
 import com.campushub.service.chaoxing.protocol.ChaoxingClient
 import com.campushub.service.chaoxing.protocol.ChaoxingEveningCheck
+import com.campushub.service.chaoxing.protocol.ChaoxingGeo
 import com.campushub.service.chaoxing.protocol.ChaoxingJwLesson
 import com.campushub.service.chaoxing.protocol.ChaoxingJwTimetable
 import com.campushub.service.chaoxing.protocol.ChaoxingPreSignStatus
 import com.campushub.service.chaoxing.protocol.ChaoxingSignType
 import com.campushub.service.chaoxing.protocol.ChaoxingWorkDetail
 import com.campushub.service.chaoxing.protocol.ChaoxingWorkQuestion
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -660,7 +662,7 @@ private fun SignDialog(controller: ChaoxingController, state: SignDialogState) {
     ) { granted ->
         if (granted.values.any { it }) {
             scope.launch {
-                val location = withContext(Dispatchers.IO) { readCurrentLocation(context) }
+                val location = readCurrentLocation(context)
                 if (location != null) {
                     controller.updateLocation(location.first, location.second, location.third)
                 } else {
@@ -1757,6 +1759,48 @@ private fun isTodayDate(startDate: String, day: Int): Boolean = runCatching {
     start.plusDays((day - 1).toLong()) == java.time.LocalDate.now()
 }.getOrDefault(false)
 
+private enum class EveningBlock { NONE, FACE, PHOTO, NON_LOCATION }
+
+private fun eveningBlockOf(check: ChaoxingEveningCheck): EveningBlock = when {
+    check.photoStatus == "2" -> EveningBlock.FACE
+    check.photoStatus == "1" -> EveningBlock.PHOTO
+    check.checkMode.isNotBlank() && check.checkMode != "1" -> EveningBlock.NON_LOCATION
+    else -> EveningBlock.NONE
+}
+
+private fun startEveningLocate(
+    scope: CoroutineScope,
+    context: Context,
+    controller: ChaoxingController,
+) {
+    if (controller.eveningLocating) return
+    controller.beginEveningLocating()
+    scope.launch {
+        try {
+            when (val result = fetchFreshLocation(context)) {
+                is LocationFetchResult.Success -> {
+                    val fix = result.fix
+                    controller.updateEveningLocation(
+                        latitude = fix.latitude,
+                        longitude = fix.longitude,
+                        address = fix.address,
+                        accuracyMeters = fix.accuracyMeters,
+                        provider = fix.provider,
+                        timeMillis = fix.timeMillis,
+                        isCached = fix.isCached,
+                    )
+                }
+                is LocationFetchResult.Failure -> {
+                    controller.endEveningLocating()
+                    controller.setEveningNotice(result.message, true)
+                }
+            }
+        } finally {
+            if (controller.eveningLocating) controller.endEveningLocating()
+        }
+    }
+}
+
 @Composable
 private fun EveningCheckScreen(controller: ChaoxingController) {
     val context = LocalContext.current
@@ -1764,22 +1808,47 @@ private fun EveningCheckScreen(controller: ChaoxingController) {
     val check = controller.eveningCheck
     val location = controller.eveningLocation
     var showConfirm by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
 
     val locationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { granted ->
         if (granted.values.any { it }) {
-            scope.launch {
-                val loc = withContext(Dispatchers.IO) { readCurrentLocation(context) }
-                if (loc != null) {
-                    controller.updateEveningLocation(loc.first, loc.second, loc.third)
-                    controller.setEveningNotice(null, false)
-                } else {
-                    controller.setEveningNotice("获取位置失败：请确认已开启系统定位并到空旷处重试", true)
-                }
-            }
+            startEveningLocate(scope, context, controller)
         } else {
             controller.setEveningNotice("未授予定位权限，无法校验是否在查寝范围内", true)
+        }
+    }
+
+    fun requestLocate() {
+        if (controller.eveningLocating) return
+        if (hasLocationPermission(context)) {
+            startEveningLocate(scope, context, controller)
+        } else {
+            locationLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                ),
+            )
+        }
+    }
+
+    fun openOfficial() {
+        val opened = openOfficialChaoxing(context)
+        controller.setEveningNotice(
+            if (opened) null else "无法自动打开官方学习通或浏览器，请手动打开学习通 → 应用中心 → 赤峰大学智慧学工 → 晚点名打卡完成",
+            !opened,
+        )
+    }
+
+    val block = check?.let { eveningBlockOf(it) } ?: EveningBlock.NONE
+    val canAutoLocate = check != null && check.inWindow && !check.alreadyChecked && block == EveningBlock.NONE
+
+    // 进入页面（或状态刷新为可打卡）后，若已有定位权限则自动获取一次新鲜定位
+    LaunchedEffect(check?.batchId, check?.date, check?.inWindow, check?.alreadyChecked, check?.photoStatus, check?.checkMode) {
+        if (canAutoLocate && hasLocationPermission(context) && !controller.eveningLocating) {
+            startEveningLocate(scope, context, controller)
         }
     }
 
@@ -1811,6 +1880,22 @@ private fun EveningCheckScreen(controller: ChaoxingController) {
                 }
             }
         }
+        if (controller.eveningNotice != null) {
+            item {
+                Spacer(modifier = Modifier.height(8.dp))
+                CampusCard {
+                    Text(
+                        text = controller.eveningNotice.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (controller.eveningNoticeIsError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                }
+            }
+        }
         if (check == null) {
             item {
                 if (controller.eveningLoading) {
@@ -1839,11 +1924,23 @@ private fun EveningCheckScreen(controller: ChaoxingController) {
                     when {
                         !check.inWindow -> {
                             statusTitle = "未到查寝时间"
-                            statusColor = MaterialTheme.colorScheme.primary
+                            statusColor = MaterialTheme.colorScheme.onSurfaceVariant
                         }
                         check.alreadyChecked -> {
                             statusTitle = "今日已完成打卡"
                             statusColor = MaterialTheme.colorScheme.primary
+                        }
+                        block == EveningBlock.FACE -> {
+                            statusTitle = "需人脸识别 · 请到官方完成"
+                            statusColor = MaterialTheme.colorScheme.error
+                        }
+                        block == EveningBlock.PHOTO -> {
+                            statusTitle = "需拍照上传 · 请到官方完成"
+                            statusColor = MaterialTheme.colorScheme.error
+                        }
+                        block == EveningBlock.NON_LOCATION -> {
+                            statusTitle = "非定位打卡 · 请到官方完成"
+                            statusColor = MaterialTheme.colorScheme.error
                         }
                         else -> {
                             statusTitle = "可以打卡"
@@ -1879,7 +1976,7 @@ private fun EveningCheckScreen(controller: ChaoxingController) {
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "到点后刷新本页即可打卡；需要拍照或人脸识别时请到官方学习通/智慧学工完成。",
+                            text = "到点后刷新本页；需要人脸识别或拍照上传时请到官方学习通/智慧学工完成。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1918,12 +2015,6 @@ private fun EveningCheckScreen(controller: ChaoxingController) {
                                 else -> "非定位打卡（${check.checkMode}）"
                             },
                         )
-                        if (check.rawRows.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Hairline()
-                            Spacer(modifier = Modifier.height(4.dp))
-                            check.rawRows.take(8).forEach { (k, v) -> EveningInfoRow(k, v) }
-                        }
                     }
                 }
             }
@@ -1934,125 +2025,203 @@ private fun EveningCheckScreen(controller: ChaoxingController) {
             }
             item {
                 CampusCard {
-                    when (check.photoStatus) {
-                        "1" -> Text(
-                            text = "本次查寝要求拍照上传" + (if (check.photoRules.isNotBlank()) "：${check.photoRules}" else "") +
-                                "。本 App 暂不支持上传照片，请到官方学习通（智慧学工 → 晚点名打卡）完成。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        "2" -> Text(
-                            text = "本次查寝要求人脸识别。本 App 不支持人脸校验，请到官方学习通（智慧学工 → 晚点名打卡）完成。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        else -> Text(
-                            text = "本次无需拍照/人脸，可直接定位打卡。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (check.checkMode.isNotBlank() && check.checkMode != "1") {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "注意：本次查寝方式不是定位打卡（代码 ${check.checkMode}），请到官方端完成。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = if (check.ranges.isEmpty()) {
-                            "查寝范围：服务器未下发可解析的范围点"
-                        } else {
-                            val maxR = check.ranges.maxOf { it.radius }
-                            "查寝范围：${check.ranges.size} 个定位点（半径约 ${maxR.toInt()} 米），需在范围内才能打卡"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            item {
-                SectionHeader(
-                    title = "我的定位",
-                    actionText = "获取当前位置",
-                    onAction = { locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) },
-                )
-            }
-            item {
-                CampusCard {
-                    if (location == null) {
-                        Text(
-                            text = "尚未获取定位。点击右上角「获取当前位置」，使用手机真实定位与反查地址（不伪造坐标）。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Text(
-                            text = location.address,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = String.format(Locale.US, "%.6f, %.6f", location.latitude, location.longitude),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        val distances = check.ranges.map { it to eveningDistanceMeters(location.latitude, location.longitude, it.lat, it.lng) }
-                        if (distances.isEmpty()) {
+                    when (block) {
+                        EveningBlock.FACE -> {
                             Text(
-                                text = "无法校验是否在查寝范围内（范围点缺失）",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "本次查寝要求人脸识别",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.error,
                             )
-                        } else {
-                            val inRange = distances.any { (r, d) -> d <= r.radius }
-                            val nearest = distances.minOf { it.second }
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = if (inRange) String.format(Locale.US, "在查寝范围内（距最近范围点约 %.0f 米）", nearest)
-                                else String.format(Locale.US, "不在查寝范围内（距最近范围点约 %.0f 米）", nearest),
+                                text = "官方流程为活体人脸采集 + 学籍照片比对，本 App 没有人脸校验能力，也不提供绕过方式。请到官方学习通内完成。",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (inRange) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        EveningBlock.PHOTO -> {
+                            Text(
+                                text = "本次查寝要求拍照上传",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "本 App 不支持上传查寝照片，请到官方学习通（智慧学工 → 晚点名打卡）完成。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        EveningBlock.NON_LOCATION -> {
+                            Text(
+                                text = "本次查寝方式不是定位打卡（代码 ${check.checkMode}）",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "本 App 只能完成定位打卡，本次请到官方学习通内完成。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        EveningBlock.NONE -> {
+                            Text(
+                                text = "本次无需拍照/人脸，可直接定位打卡。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
-                    if (location != null && controller.eveningNotice != null) {
-                        Spacer(modifier = Modifier.height(6.dp))
+                    if (check.photoRules.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = controller.eveningNotice.orEmpty(),
+                            text = "规则：${check.photoRules}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (controller.eveningNoticeIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (check.ranges.isEmpty()) {
+                        Text(
+                            text = check.rangeError.ifBlank { "查寝范围：服务器未下发可解析的范围点" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else {
+                        val hasPolygon = check.ranges.any { it.isPolygon }
+                        val allPolygon = check.ranges.all { it.isPolygon }
+                        val maxRadius = check.ranges.filter { !it.isPolygon }.maxOfOrNull { it.radius } ?: 0.0
+                        val rangeText = buildString {
+                            append("查寝范围：${check.ranges.size} 个")
+                            when {
+                                allPolygon -> append("多边形围栏")
+                                hasPolygon -> append("范围（含多边形围栏）")
+                                else -> append("定位点")
+                            }
+                            if (maxRadius > 0.0) append("（半径约 ${formatMeters(maxRadius)} 米）")
+                            append("，需在范围内才能打卡")
+                        }
+                        Text(
+                            text = rangeText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
-            item {
-                val canSubmit = !controller.eveningSubmitting && location != null &&
-                    check.ranges.any { eveningDistanceMeters(location.latitude, location.longitude, it.lat, it.lng) <= it.radius } &&
-                    check.photoStatus != "1" && check.photoStatus != "2" &&
-                    (check.checkMode.isBlank() || check.checkMode == "1")
-                Button(
-                    onClick = { showConfirm = true },
-                    enabled = canSubmit,
-                    modifier = Modifier.padding(top = 12.dp).fillMaxWidth().height(48.dp),
-                ) { Text(if (controller.eveningSubmitting) "打卡中…" else "确认打卡（本人真实定位）") }
-                if (location == null) {
-                    Spacer(modifier = Modifier.height(4.dp))
+            if (block != EveningBlock.NONE) {
+                item {
+                    Button(
+                        onClick = { openOfficial() },
+                        modifier = Modifier.padding(top = 12.dp).fillMaxWidth().height(48.dp),
+                    ) { Text("打开官方学习通 / 智慧学工完成") }
                     Text(
-                        text = "请先获取当前位置并在查寝范围内，按钮才可点击。",
+                        text = "官方人脸/拍照校验需在官方 App 内完成；若未安装学习通，将用浏览器打开智慧学工移动端。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                        modifier = Modifier.padding(start = 4.dp, top = 6.dp, end = 4.dp),
                     )
+                }
+            } else {
+                item {
+                    SectionHeader(
+                        title = "我的定位",
+                        actionText = when {
+                            controller.eveningLocating -> "定位中…"
+                            location == null -> "获取当前位置"
+                            else -> "重新定位"
+                        },
+                        onAction = { requestLocate() },
+                    )
+                }
+                item {
+                    CampusCard {
+                        val locating = controller.eveningLocating
+                        if (locating) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.width(16.dp).height(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "正在获取最新定位…（GPS + 网络定位，最多约 12 秒）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (location == null) {
+                            if (!locating) {
+                                Text(
+                                    text = if (hasLocationPermission(context)) {
+                                        "尚未获取定位。将请求一次新鲜的系统定位（GPS + 网络定位），只使用手机真实位置与真实反查地址，不伪造坐标。"
+                                    } else {
+                                        "尚未授予定位权限。点击右上角「获取当前位置」授权后获取新鲜定位（仅用于校验是否在查寝范围内）。"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            if (locating) Spacer(modifier = Modifier.height(10.dp))
+                            EveningLocationDetail(
+                                check = check,
+                                location = location,
+                                relocateEnabled = !locating,
+                                onRelocate = { requestLocate() },
+                            )
+                        }
+                    }
+                }
+                item {
+                    val bd09 = location?.let { ChaoxingGeo.wgs84ToBd09(it.latitude, it.longitude) }
+                    val inside = bd09 != null && check.ranges.any { ChaoxingGeo.isInsideRange(it, bd09) }
+                    val canSubmit = !controller.eveningSubmitting && !controller.eveningLocating &&
+                        location != null && check.ranges.isNotEmpty() && inside
+                    Button(
+                        onClick = { showConfirm = true },
+                        enabled = canSubmit,
+                        modifier = Modifier.padding(top = 12.dp).fillMaxWidth().height(48.dp),
+                    ) { Text(if (controller.eveningSubmitting) "打卡中…" else "确认打卡（本人真实定位）") }
+                    val hint = when {
+                        controller.eveningLocating -> "正在获取最新定位，拿到定位后再判断是否在查寝范围内。"
+                        location == null -> "请先获取当前位置并在查寝范围内，按钮才可点击。"
+                        check.ranges.isEmpty() -> check.rangeError.ifBlank { "查寝范围未下发或无法解析，无法校验是否在范围内。" }
+                        !inside -> "当前不在查寝范围内，按钮不可点击；可点「重新定位」获取最新高精度定位后再试。"
+                        else -> null
+                    }
+                    if (hint != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp, top = 4.dp, end = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (check != null && check.inWindow && check.batchId.isNotBlank()) {
+            item {
+                TextButton(
+                    onClick = { showDiagnostics = !showDiagnostics },
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                ) {
+                    Text(if (showDiagnostics) "收起定位诊断" else "展开定位诊断（坐标 / 精度 / 范围点）")
+                }
+            }
+            if (showDiagnostics) {
+                item {
+                    EveningDiagnosticsCard(check = check, location = location)
                 }
             }
         }
         item {
             Text(
-                text = "数据来自赤峰大学智慧学工（xgxt.cfu.edu.cn），仅本机展示；打卡仅在本人确认后提交，使用手机真实定位，不伪造坐标、不代打。",
+                text = "数据来自赤峰大学智慧学工（xgxt.cfu.edu.cn），仅本机展示；定位仅用于本机比对是否在查寝范围内（WGS-84 转 BD-09 对齐官方百度地图坐标），不伪造坐标、不代打；打卡仅在本人确认后提交真实定位与真实反查地址。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 12.dp, start = 4.dp, end = 4.dp),
@@ -2068,7 +2237,12 @@ private fun EveningCheckScreen(controller: ChaoxingController) {
             text = {
                 Text(
                     if (loc != null) {
-                        "将使用当前真实定位提交本次查寝打卡：\n${loc.address}\n${String.format(Locale.US, "%.6f, %.6f", loc.latitude, loc.longitude)}\n提交后不可撤回，确定继续？"
+                        val acc = if (loc.accuracyMeters > 0f) {
+                            String.format(Locale.US, "，精度 ±%.0f 米", loc.accuracyMeters)
+                        } else {
+                            ""
+                        }
+                        "将使用当前真实定位提交本次查寝打卡：\n${loc.address}\n${String.format(Locale.US, "%.6f, %.6f", loc.latitude, loc.longitude)}$acc\n提交后不可撤回，确定继续？"
                     } else {
                         "尚未获取定位，无法提交。"
                     },
@@ -2091,6 +2265,219 @@ private fun EveningCheckScreen(controller: ChaoxingController) {
 }
 
 @Composable
+private fun EveningLocationDetail(
+    check: ChaoxingEveningCheck,
+    location: EveningLocation,
+    relocateEnabled: Boolean,
+    onRelocate: () -> Unit,
+) {
+    val gcj = ChaoxingGeo.wgs84ToGcj02(location.latitude, location.longitude)
+    val bd = ChaoxingGeo.gcj02ToBd09(gcj.lat, gcj.lng)
+    Text(
+        text = location.address,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
+    Spacer(modifier = Modifier.height(2.dp))
+    Text(
+        text = String.format(Locale.US, "原始定位（WGS-84）%.6f, %.6f", location.latitude, location.longitude),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(modifier = Modifier.height(2.dp))
+    val accuracyText = if (location.accuracyMeters > 0f) {
+        String.format(Locale.US, "±%.0f 米", location.accuracyMeters)
+    } else {
+        "精度未知"
+    }
+    val providerText = when (location.provider) {
+        LocationManager.GPS_PROVIDER -> "GPS"
+        LocationManager.NETWORK_PROVIDER -> "网络定位"
+        LocationManager.PASSIVE_PROVIDER -> "被动定位"
+        "" -> "来源未知"
+        else -> location.provider
+    }
+    val timeText = if (location.timeMillis > 0L) {
+        SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(location.timeMillis))
+    } else {
+        "时间未知"
+    }
+    Text(
+        text = "精度 $accuracyText · $providerText · $timeText" +
+            if (location.isCached) " · 缓存定位（可能过期）" else "",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    if (check.ranges.isEmpty()) {
+        Text(
+            text = check.rangeError.ifBlank { "无法校验是否在查寝范围内（范围点缺失）" },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    } else {
+        val inRange = check.ranges.any { ChaoxingGeo.isInsideRange(it, bd) }
+        val nearest = check.ranges.minOf { ChaoxingGeo.distanceMeters(bd.lat, bd.lng, it.lat, it.lng) }
+        val insideByPolygon = check.ranges.any { it.isPolygon && ChaoxingGeo.isInsideRange(it, bd) }
+        Text(
+            text = if (inRange) {
+                if (insideByPolygon) {
+                    "已进入查寝范围（多边形围栏内）"
+                } else {
+                    String.format(Locale.US, "已进入查寝范围（距最近范围点约 %.0f 米）", nearest)
+                }
+            } else {
+                String.format(Locale.US, "不在查寝范围内（距最近范围点约 %.0f 米）", nearest)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (inRange) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        )
+    }
+    val maxRadius = check.ranges.filter { !it.isPolygon }.maxOfOrNull { it.radius } ?: 0.0
+    val poorAccuracy = location.accuracyMeters > 0f &&
+        (location.accuracyMeters > 50f || (maxRadius > 0.0 && location.accuracyMeters > maxRadius))
+    if (poorAccuracy) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = String.format(
+                Locale.US,
+                "当前定位精度较低（±%.0f 米），建议到窗边或开启 GPS / 高精度定位后重试。",
+                location.accuracyMeters,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    if (location.isCached) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "当前显示的是系统缓存定位，可能不是你此刻的位置，请点击「重新定位」等待新鲜定位。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    if (poorAccuracy || location.isCached) {
+        Spacer(modifier = Modifier.height(2.dp))
+        OutlinedButton(onClick = onRelocate, enabled = relocateEnabled) { Text("重新定位") }
+    }
+}
+
+@Composable
+private fun EveningDiagnosticsCard(
+    check: ChaoxingEveningCheck,
+    location: EveningLocation?,
+) {
+    CampusCard {
+        Text(
+            text = "定位诊断（仅供排查，不会提交到服务器）",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        if (location == null) {
+            EveningDiagRow("系统定位", "未获取")
+        } else {
+            val gcj = ChaoxingGeo.wgs84ToGcj02(location.latitude, location.longitude)
+            val bd = ChaoxingGeo.gcj02ToBd09(gcj.lat, gcj.lng)
+            val accuracy = if (location.accuracyMeters > 0f) {
+                String.format(Locale.US, "±%.1f 米", location.accuracyMeters)
+            } else {
+                "未知"
+            }
+            val time = if (location.timeMillis > 0L) {
+                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date(location.timeMillis))
+            } else {
+                "未知"
+            }
+            EveningDiagRow("WGS-84 原始", String.format(Locale.US, "%.6f, %.6f", location.latitude, location.longitude))
+            EveningDiagRow("GCJ-02 转换", String.format(Locale.US, "%.6f, %.6f", gcj.lat, gcj.lng))
+            EveningDiagRow("BD-09 对齐", String.format(Locale.US, "%.6f, %.6f", bd.lat, bd.lng))
+            EveningDiagRow(
+                "精度/来源/时间",
+                "$accuracy · ${location.provider.ifBlank { "未知" }} · $time" + if (location.isCached) "（缓存）" else "",
+            )
+            if (check.ranges.isNotEmpty()) {
+                val inRange = check.ranges.any { ChaoxingGeo.isInsideRange(it, bd) }
+                val nearest = check.ranges.minOf { ChaoxingGeo.distanceMeters(bd.lat, bd.lng, it.lat, it.lng) }
+                EveningDiagRow(
+                    "范围判定",
+                    (if (inRange) "范围内" else "范围外") +
+                        String.format(Locale.US, "（距最近点 %.1f 米）", nearest),
+                )
+            }
+        }
+        if (check.ranges.isNotEmpty()) {
+            check.ranges.forEachIndexed { index, range ->
+                val type = if (range.isPolygon) {
+                    "多边形 ${range.path.size} 个顶点"
+                } else {
+                    "圆 半径 ${formatMeters(range.radius)} 米"
+                }
+                EveningDiagRow(
+                    "范围点 ${index + 1}",
+                    String.format(Locale.US, "%.6f, %.6f · %s", range.lat, range.lng, type),
+                )
+            }
+        } else if (check.rangeError.isNotBlank()) {
+            EveningDiagRow("范围解析", check.rangeError)
+        }
+        if (check.rangeRaw.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "原始 qdwz（BD-09，字段 lng/lat/range/path）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = check.rangeRaw,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        if (check.photoRaw.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "原始 pzyq（status/rules/faceThreshold）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = check.photoRaw,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        if (check.rawRows.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            check.rawRows.forEach { (k, v) -> EveningDiagRow(k, v) }
+        }
+    }
+}
+
+@Composable
+private fun EveningDiagRow(label: String, value: String) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+private fun formatMeters(value: Double): String =
+    if (kotlin.math.abs(value - Math.round(value)) < 0.05) {
+        String.format(Locale.US, "%.0f", value)
+    } else {
+        String.format(Locale.US, "%.1f", value)
+    }
+
+@Composable
 private fun EveningInfoRow(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Text(
@@ -2105,37 +2492,6 @@ private fun EveningInfoRow(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
-}
-
-private fun eveningDistanceMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
-    val r = 6371000.0
-    val dLat = Math.toRadians(lat2 - lat1)
-    val dLng = Math.toRadians(lng2 - lng1)
-    val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2)
-    return 2 * r * Math.asin(Math.sqrt(a))
-}
-
-/** 读取最近一次系统定位并反查地址；失败返回 null（不伪造坐标） */
-private fun readCurrentLocation(context: Context): Triple<Double, Double, String>? {
-    val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-    val providers = listOf(
-        LocationManager.GPS_PROVIDER,
-        LocationManager.NETWORK_PROVIDER,
-        LocationManager.PASSIVE_PROVIDER,
-    )
-    val location = providers
-        .mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
-        .maxByOrNull { it.time }
-        ?: return null
-    val address = runCatching {
-        @Suppress("DEPRECATION")
-        Geocoder(context, Locale.CHINA)
-            .getFromLocation(location.latitude, location.longitude, 1)
-            ?.firstOrNull()
-            ?.getAddressLine(0)
-    }.getOrNull().orEmpty().ifBlank { "当前位置" }
-    return Triple(location.latitude, location.longitude, address)
 }
 
 private fun formatDateTime(millis: Long?): String =
