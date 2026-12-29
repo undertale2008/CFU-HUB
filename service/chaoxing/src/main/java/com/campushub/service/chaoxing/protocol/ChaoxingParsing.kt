@@ -676,6 +676,15 @@ internal object ChaoxingParsing {
                 problems += "$label 不是对象"
                 return@forEachIndexed
             }
+            val path = parseQdwzPath(o["path"])
+            // 纯多边形围栏项可能只带 path 而不带顶层 lng/lat：先用 path 判定，中心点缺省取首顶点
+            if (path.size >= 3) {
+                val lng = o.double("lng") ?: o.double("jd") ?: path.first().lng
+                val lat = o.double("lat") ?: o.double("wd") ?: path.first().lat
+                val radius = o.double("range") ?: o.double("radius") ?: o.double("bj")
+                ranges += ChaoxingCheckRange(lng = lng, lat = lat, radius = radius?.takeIf { it > 0 } ?: 0.0, path = path)
+                return@forEachIndexed
+            }
             val lng = o.double("lng") ?: o.double("jd")
             val lat = o.double("lat") ?: o.double("wd")
             if (lng == null || lat == null) {
@@ -683,10 +692,7 @@ internal object ChaoxingParsing {
                 return@forEachIndexed
             }
             val radius = o.double("range") ?: o.double("radius") ?: o.double("bj")
-            val path = parseQdwzPath(o["path"])
-            if (path.size >= 3) {
-                ranges += ChaoxingCheckRange(lng = lng, lat = lat, radius = radius?.takeIf { it > 0 } ?: 0.0, path = path)
-            } else if (radius == null) {
+            if (radius == null) {
                 problems += "$label 缺少半径字段 range"
             } else if (radius <= 0.0) {
                 problems += "$label 半径 range=$radius 无效（需大于 0）"
@@ -697,7 +703,8 @@ internal object ChaoxingParsing {
         return if (ranges.isEmpty()) {
             emptyList<ChaoxingCheckRange>() to "查寝范围解析失败：${problems.distinct().joinToString("；").ifBlank { "没有可用的范围点" }}"
         } else {
-            ranges to ""
+            // 有可用范围时仍保留问题说明（仅用于诊断展示）
+            ranges to if (problems.isEmpty()) "" else "部分范围项无效：${problems.distinct().joinToString("；")}"
         }
     }
 

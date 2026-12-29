@@ -349,6 +349,23 @@ class ChaoxingParsingTest {
     }
 
     @Test
+    fun eveningCheck_parsesPathOnlyPolygonWithoutTopLevelLatLng() {
+        val body = """
+            {"success":true,"data":{"cqrq":"2026-12-29","batch":{"id":"pc10","bqfs":"1",
+              "qdwz":"[{\"path\":[{\"lng\":118.9,\"lat\":42.2},{\"lng\":118.91,\"lat\":42.2},{\"lng\":118.91,\"lat\":42.21},{\"lng\":118.9,\"lat\":42.21}]}]",
+              "pzyq":"{\"status\":\"0\",\"rules\":[]}"}}}
+        """.trimIndent()
+        val check = ChaoxingParsing.parseEveningCheck(body)!!
+        assertEquals(1, check.ranges.size)
+        val range = check.ranges[0]
+        assertTrue(range.isPolygon)
+        assertEquals(118.9, range.lng, 0.0001)
+        assertEquals(42.2, range.lat, 0.0001)
+        assertTrue(ChaoxingGeo.isInsideRange(range, ChaoxingGeoPoint(42.205, 118.905)))
+        assertFalse(ChaoxingGeo.isInsideRange(range, ChaoxingGeoPoint(42.215, 118.905)))
+    }
+
+    @Test
     fun parseWorkPage_extractsDoHomeWorkAndSummary() {
         val html = """
             <script>function jump(){ var url = location.origin + _CP_ + '/work/phone/doHomeWork?courseId=270652203&workId=59948198&enc=3936cd97&keyboardDisplayRequiresUserAction=1' + '&' + ios; }</script>
