@@ -271,6 +271,101 @@ class ChaoxingParsingTest {
     }
 
     @Test
+    fun eveningCheck_parsesQdwzStringNumbersAndMultipleRanges() {
+        val body = """
+            {"success":true,"message":"成功","data":{"cqrq":"2026-12-29","batch":{
+              "id":"pc2","ldId":"l1","cwId":"c1","xsId":"x1","bqfs":"1","cqjssj":"23:30","wgjssj":"00:00",
+              "qdwz":"[{\"lng\":\"118.922800\",\"lat\":\"42.252564\",\"range\":\"10\"},{\"lng\":118.9230,\"lat\":42.2527,\"range\":25.5}]",
+              "pzyq":"{\"status\":2,\"rules\":[{\"name\":\"人脸识别\",\"checked\":true}],\"faceThreshold\":\"60\"}"
+            },"result":null}}
+        """.trimIndent()
+        val check = ChaoxingParsing.parseEveningCheck(body)!!
+        assertTrue(check.inWindow)
+        assertEquals("2", check.photoStatus)
+        assertEquals("人脸识别", check.photoRules)
+        assertTrue(check.photoRaw.contains("faceThreshold"))
+        assertEquals("", check.rangeError)
+        assertEquals(2, check.ranges.size)
+        assertEquals(118.9228, check.ranges[0].lng, 1e-9)
+        assertEquals(42.252564, check.ranges[0].lat, 1e-9)
+        assertEquals(10.0, check.ranges[0].radius, 1e-9)
+        assertFalse(check.ranges[0].isPolygon)
+        assertEquals(25.5, check.ranges[1].radius, 1e-9)
+    }
+
+    @Test
+    fun eveningCheck_parsesQdwzAsArrayOrSingleObject() {
+        val asArray = """{"success":true,"data":{"cqrq":"2026-12-29","batch":{"id":"pc3","bqfs":"1","qdwz":[{"lng":118.9,"lat":42.2,"range":"12"}],"pzyq":{"status":1}}}}"""
+        val check1 = ChaoxingParsing.parseEveningCheck(asArray)!!
+        assertEquals(1, check1.ranges.size)
+        assertEquals(12.0, check1.ranges[0].radius, 1e-9)
+        assertEquals("1", check1.photoStatus)
+
+        val singleObject = """{"success":true,"data":{"cqrq":"2026-12-29","batch":{"id":"pc4","bqfs":"1","qdwz":{"lng":"118.91","lat":"42.21","range":"8.5"}}}}"""
+        val check2 = ChaoxingParsing.parseEveningCheck(singleObject)!!
+        assertEquals(1, check2.ranges.size)
+        assertEquals(118.91, check2.ranges[0].lng, 1e-9)
+        assertEquals(8.5, check2.ranges[0].radius, 1e-9)
+        assertEquals("0", check2.photoStatus)
+    }
+
+    @Test
+    fun eveningCheck_missingOrInvalidRange_reportsClearErrorInsteadOfZeroMeters() {
+        val missingRange = """{"success":true,"data":{"cqrq":"2026-12-29","batch":{"id":"pc5","bqfs":"1","qdwz":"[{\"lng\":118.9,\"lat\":42.2}]"}}}"""
+        val check1 = ChaoxingParsing.parseEveningCheck(missingRange)!!
+        assertTrue(check1.ranges.isEmpty())
+        assertTrue(check1.rangeError.contains("缺少半径"))
+
+        val zeroRange = """{"success":true,"data":{"cqrq":"2026-12-29","batch":{"id":"pc6","bqfs":"1","qdwz":"[{\"lng\":118.9,\"lat\":42.2,\"range\":0}]"}}}"""
+        val check2 = ChaoxingParsing.parseEveningCheck(zeroRange)!!
+        assertTrue(check2.ranges.isEmpty())
+        assertTrue(check2.rangeError.contains("无效"))
+
+        val negativeRange = """{"success":true,"data":{"cqrq":"2026-12-29","batch":{"id":"pc7","bqfs":"1","qdwz":"[{\"lng\":118.9,\"lat\":42.2,\"range\":\"-5\"}]"}}}"""
+        val check3 = ChaoxingParsing.parseEveningCheck(negativeRange)!!
+        assertTrue(check3.ranges.isEmpty())
+        assertTrue(check3.rangeError.contains("无效"))
+
+        val emptyQdwz = """{"success":true,"data":{"cqrq":"2026-12-29","batch":{"id":"pc8","bqfs":"1","qdwz":""}}}"""
+        val check4 = ChaoxingParsing.parseEveningCheck(emptyQdwz)!!
+        assertTrue(check4.ranges.isEmpty())
+        assertTrue(check4.rangeError.contains("qdwz"))
+    }
+
+    @Test
+    fun eveningCheck_parsesPolygonPathFence() {
+        val body = """
+            {"success":true,"data":{"cqrq":"2026-12-29","batch":{"id":"pc9","bqfs":"1",
+              "qdwz":"[{\"lng\":118.905,\"lat\":42.205,\"range\":0,\"path\":[{\"lng\":118.9,\"lat\":42.2},{\"lng\":118.91,\"lat\":42.2},{\"lng\":118.91,\"lat\":42.21},{\"lng\":118.9,\"lat\":42.21}]}]",
+              "pzyq":"{\"status\":\"0\",\"rules\":[]}"}}}
+        """.trimIndent()
+        val check = ChaoxingParsing.parseEveningCheck(body)!!
+        assertEquals(1, check.ranges.size)
+        val range = check.ranges[0]
+        assertTrue(range.isPolygon)
+        assertEquals(4, range.path.size)
+        assertTrue(ChaoxingGeo.isInsideRange(range, ChaoxingGeoPoint(42.205, 118.905)))
+        assertFalse(ChaoxingGeo.isInsideRange(range, ChaoxingGeoPoint(42.215, 118.905)))
+    }
+
+    @Test
+    fun eveningCheck_parsesPathOnlyPolygonWithoutTopLevelLatLng() {
+        val body = """
+            {"success":true,"data":{"cqrq":"2026-12-29","batch":{"id":"pc10","bqfs":"1",
+              "qdwz":"[{\"path\":[{\"lng\":118.9,\"lat\":42.2},{\"lng\":118.91,\"lat\":42.2},{\"lng\":118.91,\"lat\":42.21},{\"lng\":118.9,\"lat\":42.21}]}]",
+              "pzyq":"{\"status\":\"0\",\"rules\":[]}"}}}
+        """.trimIndent()
+        val check = ChaoxingParsing.parseEveningCheck(body)!!
+        assertEquals(1, check.ranges.size)
+        val range = check.ranges[0]
+        assertTrue(range.isPolygon)
+        assertEquals(118.9, range.lng, 0.0001)
+        assertEquals(42.2, range.lat, 0.0001)
+        assertTrue(ChaoxingGeo.isInsideRange(range, ChaoxingGeoPoint(42.205, 118.905)))
+        assertFalse(ChaoxingGeo.isInsideRange(range, ChaoxingGeoPoint(42.215, 118.905)))
+    }
+
+    @Test
     fun parseWorkPage_extractsDoHomeWorkAndSummary() {
         val html = """
             <script>function jump(){ var url = location.origin + _CP_ + '/work/phone/doHomeWork?courseId=270652203&workId=59948198&enc=3936cd97&keyboardDisplayRequiresUserAction=1' + '&' + ios; }</script>

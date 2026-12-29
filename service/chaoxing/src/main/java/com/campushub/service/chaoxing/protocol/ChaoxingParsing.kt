@@ -599,25 +599,19 @@ internal object ChaoxingParsing {
             jg == "1" -> "今日已完成在寝签到"
             else -> "已完成${eveningResultLabel(jg)}签到"
         }
-        val photoStatusRaw = batch.plainText("pzyq")
-        val photoRoot = parseObject(photoStatusRaw)
-        val photoStatus = photoRoot?.str("status") ?: batch.str("pzyq") ?: "0"
-        val photoRules = (photoRoot?.arr("rules") ?: runCatching { parseObject(photoStatusRaw) }.getOrNull()?.arr("rules"))
+        val photoRaw = batch.plainText("pzyq")
+        val photoRoot = parseObject(photoRaw)
+        val photoStatus = photoRoot?.str("status")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: photoRaw.trim().takeIf { it in setOf("0", "1", "2") }
+            ?: "0"
+        val photoRules = photoRoot?.arr("rules")
             ?.mapNotNull { it as? JsonObject }
             ?.filter { it.str("checked") == "true" }
             ?.mapNotNull { it.str("name") }
             ?.joinToString("；")
             .orEmpty()
         val qdwzText = batch.plainText("qdwz")
-        val ranges = runCatching {
-            (json.parseToJsonElement(qdwzText) as? JsonArray).orEmpty().mapNotNull { item ->
-                val o = item as? JsonObject ?: return@mapNotNull null
-                val lng = o.double("lng") ?: o.double("jd") ?: return@mapNotNull null
-                val lat = o.double("lat") ?: o.double("wd") ?: return@mapNotNull null
-                val range = o.double("range") ?: o.double("radius") ?: o.double("bj") ?: 0.0
-                ChaoxingCheckRange(lng = lng, lat = lat, radius = range)
-            }
-        }.getOrDefault(emptyList())
+        val (ranges, rangeError) = parseQdwz(qdwzText)
         val skipKeys = setOf("qdwz", "pzyq", "id", "ldId", "cwId", "xsId", "bqfs", "cqjssj", "wgjssj", "wgjssjlx")
         val rawRows = batch.entries.mapNotNull { (k, v) ->
             if (k in skipKeys) return@mapNotNull null
@@ -640,11 +634,105 @@ internal object ChaoxingParsing {
             photoStatus = photoStatus,
             photoRules = photoRules,
             ranges = ranges,
+            rangeError = rangeError,
+            rangeRaw = qdwzText,
+            photoRaw = photoRaw,
             alreadyChecked = jg.isNotBlank(),
             resultText = resultText,
             resultTime = result?.str("sj").orEmpty(),
             rawRows = rawRows,
         )
+    }
+
+    /**
+     * 解析 batch.qdwz（BD-09 范围点/围栏）。
+     * 兼容：JSON 字符串或数组、被再包一层的字符串、数字为字符串、单点对象或多点数组；
+     * 每项字段：lng/lat（兼容 jd/wd）、range（兼容 radius/bj，单位米）、path（多边形顶点 [{lng,lat}]）。
+     * range 缺失或 <= 0（且不是合法多边形）时跳过并返回明确错误，绝不当作 0 米范围。
+     */
+    private fun parseQdwz(raw: String): Pair<List<ChaoxingCheckRange>, String> {
+        val text = raw.trim()
+        if (text.isEmpty() || text == "null" || text == "[]" || text == "{}") {
+            return emptyList<ChaoxingCheckRange>() to "查寝范围未下发（qdwz 为空）"
+        }
+        var element = runCatching { json.parseToJsonElement(text) }.getOrNull()
+            ?: return emptyList<ChaoxingCheckRange>() to "查寝范围解析失败：qdwz 不是有效 JSON"
+        // qdwz 被再包一层 JSON 字符串的情况
+        if (element is JsonPrimitive && element.isString) {
+            element = runCatching { json.parseToJsonElement(element.content) }.getOrNull() ?: element
+        }
+        val items: List<JsonElement> = when (element) {
+            is JsonArray -> element
+            is JsonObject -> listOf(element)
+            else -> return emptyList<ChaoxingCheckRange>() to "查寝范围解析失败：qdwz 不是数组或对象"
+        }
+        if (items.isEmpty()) return emptyList<ChaoxingCheckRange>() to "查寝范围未下发（qdwz 为空）"
+        val ranges = mutableListOf<ChaoxingCheckRange>()
+        val problems = mutableListOf<String>()
+        items.forEachIndexed { index, item ->
+            val label = "第 ${index + 1} 个范围"
+            val o = item as? JsonObject
+            if (o == null) {
+                problems += "$label 不是对象"
+                return@forEachIndexed
+            }
+            val path = parseQdwzPath(o["path"])
+            // 纯多边形围栏项可能只带 path 而不带顶层 lng/lat：先用 path 判定，中心点缺省取首顶点
+            if (path.size >= 3) {
+                val lng = o.double("lng") ?: o.double("jd") ?: path.first().lng
+                val lat = o.double("lat") ?: o.double("wd") ?: path.first().lat
+                val radius = o.double("range") ?: o.double("radius") ?: o.double("bj")
+                ranges += ChaoxingCheckRange(lng = lng, lat = lat, radius = radius?.takeIf { it > 0 } ?: 0.0, path = path)
+                return@forEachIndexed
+            }
+            val lng = o.double("lng") ?: o.double("jd")
+            val lat = o.double("lat") ?: o.double("wd")
+            if (lng == null || lat == null) {
+                problems += "$label 缺少经纬度（lng/lat）"
+                return@forEachIndexed
+            }
+            val radius = o.double("range") ?: o.double("radius") ?: o.double("bj")
+            if (radius == null) {
+                problems += "$label 缺少半径字段 range"
+            } else if (radius <= 0.0) {
+                problems += "$label 半径 range=$radius 无效（需大于 0）"
+            } else {
+                ranges += ChaoxingCheckRange(lng = lng, lat = lat, radius = radius)
+            }
+        }
+        return if (ranges.isEmpty()) {
+            emptyList<ChaoxingCheckRange>() to "查寝范围解析失败：${problems.distinct().joinToString("；").ifBlank { "没有可用的范围点" }}"
+        } else {
+            // 有可用范围时仍保留问题说明（仅用于诊断展示）
+            ranges to if (problems.isEmpty()) "" else "部分范围项无效：${problems.distinct().joinToString("；")}"
+        }
+    }
+
+    private fun parseQdwzPath(element: JsonElement?): List<ChaoxingGeoPoint> {
+        val array = when (element) {
+            is JsonArray -> element
+            is JsonPrimitive -> if (element.isString) {
+                runCatching { json.parseToJsonElement(element.content) as? JsonArray }.getOrNull()
+            } else {
+                null
+            }
+            else -> null
+        } ?: return emptyList()
+        return array.mapNotNull { point ->
+            when (point) {
+                is JsonObject -> {
+                    val lng = point.double("lng") ?: point.double("jd")
+                    val lat = point.double("lat") ?: point.double("wd")
+                    if (lng != null && lat != null) ChaoxingGeoPoint(lat = lat, lng = lng) else null
+                }
+                is JsonArray -> {
+                    val lng = (point.getOrNull(0) as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    val lat = (point.getOrNull(1) as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+                    if (lng != null && lat != null) ChaoxingGeoPoint(lat = lat, lng = lng) else null
+                }
+                else -> null
+            }
+        }
     }
 
     fun eveningResultLabel(jg: String): String = when (jg) {
