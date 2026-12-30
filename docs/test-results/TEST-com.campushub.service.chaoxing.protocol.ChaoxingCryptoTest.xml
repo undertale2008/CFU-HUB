@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.campushub.service.chaoxing.protocol.ChaoxingCryptoTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-28T11:46:13" hostname="LAPTOP-AGN1H9EU" time="0.157">
+<testsuite name="com.campushub.service.chaoxing.protocol.ChaoxingCryptoTest" tests="5" skipped="0" failures="0" errors="0" time="0.157">
   <properties/>
   <testcase name="deviceCode_isStableForSameOaid" classname="com.campushub.service.chaoxing.protocol.ChaoxingCryptoTest" time="0.039"/>
   <testcase name="encParams_addsSignedFieldsAndDeterministicHash" classname="com.campushub.service.chaoxing.protocol.ChaoxingCryptoTest" time="0.106"/>

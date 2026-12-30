@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.campushub.service.quzhi.protocol.QzxyCryptoTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-28T11:46:11" hostname="LAPTOP-AGN1H9EU" time="0.15">
+<testsuite name="com.campushub.service.quzhi.protocol.QzxyCryptoTest" tests="3" skipped="0" failures="0" errors="0" time="0.15">
   <properties/>
   <testcase name="authParams_hasBothTelephoneFields" classname="com.campushub.service.quzhi.protocol.QzxyCryptoTest" time="0.015"/>
   <testcase name="smsSecret_matchesDocumentedSample" classname="com.campushub.service.quzhi.protocol.QzxyCryptoTest" time="0.132"/>

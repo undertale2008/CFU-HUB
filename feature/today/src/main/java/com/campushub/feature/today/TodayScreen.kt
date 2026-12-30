@@ -92,7 +92,6 @@ fun TodayScreen(
     }
 
     LaunchedEffect(Unit) {
-        timetablePresenter.ensureLoaded()
         presenter.refresh()
     }
 

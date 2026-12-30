@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,7 +18,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +39,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,7 +53,6 @@ import com.campushub.core.designsystem.CampusCard
 import com.campushub.core.designsystem.CampusTopBar
 import com.campushub.core.designsystem.LocalCampusStyle
 import com.campushub.core.designsystem.SectionHeader
-import com.campushub.service.chaoxing.protocol.ChaoxingAccount
 import com.campushub.service.chaoxing.protocol.ChaoxingCourse
 
 private const val ACCENT_COURSE = 0xFF3C7BF0
@@ -50,67 +61,67 @@ private const val ACCENT_EVENING = 0xFFE8822A
 private const val ACCENT_NOTICE = 0xFF8465F0
 
 private data class ChaoxingEntry(
-    val glyph: String,
+    val icon: ImageVector,
     val accentArgb: Long,
     val title: String,
     val subtitle: String,
     val onClick: () -> Unit,
 )
 
-/**
- * 学习通一级首页：只保留「顶栏 + 账号卡 + 功能网格 + 页脚」。
- * 课程列表与通知列表下沉到二级页，通过后台预取在网格副标题展示数量。
- */
 @Composable
 internal fun HomeScreen(controller: ChaoxingController, onBack: () -> Unit) {
     val account = controller.account
-    LaunchedEffect(Unit) { controller.ensureHomeDataLoaded() }
 
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val gridColumns = if (screenWidthDp >= 600) 4 else 2
+    val gridColumns = if (screenWidthDp >= 720) 4 else 2
 
     val courses = controller.courses
     val notices = controller.notices
     val coursesSubtitle = when {
         controller.coursesLoading && courses.isEmpty() -> "正在加载课程…"
-        courses.isNotEmpty() -> "在修 ${courses.size} 门 · 签到/作业"
-        else -> "查看课程 · 签到 · 作业"
+        controller.coursesError != null -> "加载失败"
+        else -> "在修 ${courses.size} 门"
     }
     val noticesSubtitle = when {
         controller.noticesLoading && notices.isEmpty() -> "正在加载通知…"
-        notices.isNotEmpty() -> "近 30 天 · ${notices.size} 条"
-        else -> "近 30 天通知"
+        controller.noticesError != null -> "同步失败 · 重试"
+        notices.any { it.unread } -> "${notices.count { it.unread }} 条未读"
+        else -> "近 ${controller.noticeDays} 天 ${notices.size} 条"
     }
     val entries = listOf(
         ChaoxingEntry(
-            glyph = "课",
-            accentArgb = ACCENT_COURSE,
-            title = "我的课程",
-            subtitle = coursesSubtitle,
-            onClick = { controller.openCourses() },
+            icon = Icons.Default.Email,
+            accentArgb = ACCENT_NOTICE,
+            title = "收件箱",
+            subtitle = noticesSubtitle,
+            onClick = controller::openNotices,
         ),
         ChaoxingEntry(
-            glyph = "表",
+            icon = Icons.Default.LocationOn,
+            accentArgb = ACCENT_EVENING,
+            title = "晚点名打卡",
+            subtitle = controller.eveningCheck?.windowText?.takeIf { it.isNotBlank() } ?: "查寝定位",
+            onClick = controller::openEveningCheck,
+        ),
+        ChaoxingEntry(
+            icon = Icons.Default.DateRange,
             accentArgb = ACCENT_TIMETABLE,
-            title = "教务课表",
-            subtitle = "本周课程 · 赤峰大学教务",
+            title = "课表",
+            subtitle = controller.timetable?.let { "第 ${it.week} 周" } ?: "本周课程",
             onClick = { controller.openTimetable() },
         ),
         ChaoxingEntry(
-            glyph = "点",
-            accentArgb = ACCENT_EVENING,
-            title = "晚点名打卡",
-            subtitle = "22:30–23:30 · 查寝定位",
-            onClick = { controller.openEveningCheck() },
-        ),
-        ChaoxingEntry(
-            glyph = "信",
-            accentArgb = ACCENT_NOTICE,
-            title = "收件箱通知",
-            subtitle = noticesSubtitle,
-            onClick = { controller.openNotices() },
+            icon = Icons.AutoMirrored.Filled.List,
+            accentArgb = ACCENT_COURSE,
+            title = "我的课程",
+            subtitle = coursesSubtitle,
+            onClick = controller::openCourses,
         ),
     )
+    val works = controller.showingWorks
+    val feed = rememberTaskFeed()
+    val busy = controller.coursesLoading || controller.feedLoading
+    val colors = MaterialTheme.colorScheme
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -121,13 +132,6 @@ internal fun HomeScreen(controller: ChaoxingController, onBack: () -> Unit) {
                 title = "学习通",
                 subtitle = account?.let { "${it.name} · ${it.schoolName}" } ?: "已登录",
                 onBack = onBack,
-            )
-        }
-        item {
-            AccountCard(
-                account = account,
-                onLogout = { controller.logout() },
-                modifier = Modifier.padding(top = 6.dp),
             )
         }
         if (controller.coursesError != null || controller.noticesError != null) {
@@ -154,8 +158,8 @@ internal fun HomeScreen(controller: ChaoxingController, onBack: () -> Unit) {
             }
         }
         item {
-            Spacer(modifier = Modifier.height(16.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 entries.chunked(gridColumns).forEach { rowEntries ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -175,71 +179,62 @@ internal fun HomeScreen(controller: ChaoxingController, onBack: () -> Unit) {
             }
         }
         item {
-            Text(
-                text = "只支持本人账号的课程查看与签到，不提供代签、自动签或模拟定位。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 20.dp, start = 4.dp, end = 4.dp),
-            )
-        }
-    }
-}
-
-/** 紧凑账号卡：一行头像 + 姓名/学校·UID + 退出登录 */
-@Composable
-private fun AccountCard(
-    account: ChaoxingAccount?,
-    onLogout: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    CampusCard(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
+            TabRow(
+                selectedTabIndex = if (works) 1 else 0,
+                containerColor = Color.Transparent,
+                modifier = Modifier.padding(top = 12.dp),
             ) {
-                Text(
-                    text = account?.name?.trim().orEmpty().take(1).ifBlank { "学" },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                listOf("签到", "作业").forEachIndexed { index, label ->
+                    val selected = works == (index == 1)
+                    Tab(
+                        selected = selected,
+                        onClick = { if (!selected) controller.selectFeed(index == 1) },
+                        selectedContentColor = colors.primary,
+                        unselectedContentColor = colors.onSurfaceVariant,
+                        text = { Text(label, style = MaterialTheme.typography.titleMedium) },
+                    )
+                }
             }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            SectionHeader(
+                title = if (works) "课程作业" else "课堂签到",
+                actionText = if (busy) "同步中…" else "刷新",
+                onAction = { controller.refreshSelectedFeed() },
+            )
+            if (controller.feedFailures > 0) {
                 Text(
-                    text = account?.name ?: "学习通用户",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = listOfNotNull(
-                        account?.schoolName?.takeIf { it.isNotBlank() },
-                        account?.uid?.let { "UID $it" },
-                    ).joinToString(" · "),
+                    "${controller.feedFailures} 门课程未能同步，请刷新重试",
+                    color = colors.error,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(onClick = onLogout) {
-                Text("退出登录")
+        }
+        val empty = if (works) controller.homeWorks.isEmpty() else controller.homeSigns.isEmpty()
+        if (empty && !busy && controller.feedFailures == 0 && controller.coursesError == null) {
+            item {
+                CampusCard {
+                    Text(when {
+                        courses.isEmpty() -> "暂无在修课程"
+                        works -> "暂无作业"
+                        else -> "暂无签到活动"
+                    }, color = colors.onSurfaceVariant)
+                }
+            }
+        } else if (works) {
+            workFeed(feed, controller, controller.homeWorks, showCourse = true)
+        } else {
+            signFeed(feed, controller, controller.homeSigns, showCourse = true)
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("仅本人确认后提交", modifier = Modifier.weight(1f),
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = controller::logout) { Text("退出登录") }
             }
         }
     }
 }
 
-/** 网格入口卡：与 ServicesScreen 的 ServiceGridTile 同一套圆角/底色/描边/glyph 徽标 */
 @Composable
 private fun ChaoxingGridTile(
     entry: ChaoxingEntry,
@@ -248,32 +243,28 @@ private fun ChaoxingGridTile(
     val tokens = LocalCampusStyle.current
     val accent = Color(entry.accentArgb)
     val shape = tokens.tileShape
-    Column(
+    Row(
         modifier = modifier
-            .aspectRatio(1f)
+            .heightIn(min = 78.dp)
             .clip(shape)
             .background(tokens.tileColor)
             .border(tokens.tileBorder, shape)
             .clickable(onClick = entry.onClick)
-            .padding(horizontal = 6.dp, vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .size(34.dp)
+                .clip(RoundedCornerShape(11.dp))
                 .background(accent.copy(alpha = if (tokens.dark) 0.24f else 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = entry.glyph,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = accent,
-            )
+            val tint = if (tokens.dark) androidx.compose.ui.graphics.lerp(accent, Color.White, 0.45f) else accent
+            Icon(entry.icon, null, tint = tint, modifier = Modifier.size(20.dp))
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Column {
         Text(
             text = entry.title,
             fontSize = 14.sp,
@@ -294,6 +285,7 @@ private fun ChaoxingGridTile(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
+        }
     }
 }
 
@@ -388,10 +380,11 @@ private fun CourseListCard(course: ChaoxingCourse, onClick: () -> Unit) {
     }
 }
 
-/** 二级页：收件箱 · 通知（近 30 天通知列表） */
+/** 二级页：收件箱通知，可切换历史范围。 */
 @Composable
 internal fun NoticesScreen(controller: ChaoxingController) {
     val notices = controller.notices
+    val days = controller.noticeDays
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
@@ -399,16 +392,20 @@ internal fun NoticesScreen(controller: ChaoxingController) {
         item {
             CampusTopBar(
                 title = "收件箱 · 通知",
-                subtitle = if (notices.isEmpty()) "近 30 天通知" else "近 30 天 · 共 ${notices.size} 条",
+                subtitle = "近 $days 天 · 共 ${notices.size} 条 · ${notices.count { it.unread }} 条未读",
                 onBack = { controller.back() },
             )
         }
         item {
             SectionHeader(
-                title = "通知",
+                title = controller.noticeSyncedAt?.let { "上次同步 ${formatDateTime(it)}" } ?: "通知",
                 actionText = if (controller.noticesLoading) "加载中…" else "刷新",
                 onAction = { controller.loadNotices() },
             )
+            TextButton(enabled = !controller.noticesLoading,
+                onClick = { controller.loadNotices(if (days == 30) 365 else 30) }) {
+                Text(if (days == 30) "查看近一年通知" else "仅看近 30 天")
+            }
         }
         if (controller.noticesError != null) {
             item {
@@ -438,7 +435,7 @@ internal fun NoticesScreen(controller: ChaoxingController) {
                 item {
                     CampusCard {
                         Text(
-                            text = "近 30 天没有通知。",
+                            text = "近 $days 天没有通知。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -447,12 +444,13 @@ internal fun NoticesScreen(controller: ChaoxingController) {
             }
             notices.isNotEmpty() -> {
                 items(notices, key = { it.id }) { notice ->
-                    CampusCard(modifier = Modifier.padding(vertical = 4.dp)) {
+                    var expanded by remember(notice.id) { mutableStateOf(false) }
+                    CampusCard(modifier = Modifier.padding(vertical = 4.dp), onClick = { expanded = !expanded }) {
                         Text(
-                            text = notice.title,
+                            text = (if (notice.unread) "未读 · " else "") + notice.title,
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
+                            maxLines = if (expanded) Int.MAX_VALUE else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (notice.content.isNotBlank()) {
@@ -461,7 +459,7 @@ internal fun NoticesScreen(controller: ChaoxingController) {
                                 text = notice.content,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 3,
+                                maxLines = if (expanded) Int.MAX_VALUE else 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }

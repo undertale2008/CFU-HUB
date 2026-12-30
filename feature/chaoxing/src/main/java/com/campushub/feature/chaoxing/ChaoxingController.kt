@@ -22,9 +22,18 @@ import com.campushub.service.chaoxing.protocol.ChaoxingWorkAnswer
 import com.campushub.service.chaoxing.protocol.ChaoxingWorkDetail
 import com.campushub.service.chaoxing.protocol.ChaoxingWorkFile
 import com.campushub.service.chaoxing.protocol.ChaoxingWorkImage
+import com.campushub.service.chaoxing.protocol.ChaoxingSnapshot
+import com.campushub.service.chaoxing.protocol.cacheKey
+import com.campushub.service.chaoxing.protocol.cacheOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 sealed interface ChaoxingStage {
@@ -38,6 +47,7 @@ sealed interface ChaoxingStage {
     data class Work(
         val course: ChaoxingCourse,
         val item: ChaoxingTaskItem,
+        val fromHome: Boolean = false,
     ) : ChaoxingStage
     data class Course(
         val course: ChaoxingCourse,
@@ -47,8 +57,13 @@ sealed interface ChaoxingStage {
         val exams: List<ChaoxingTaskItem> = emptyList(),
         val error: String? = null,
         val tasksError: String? = null,
+        val examsError: String? = null,
     ) : ChaoxingStage
 }
+
+internal data class CourseWork(val course: ChaoxingCourse, val item: ChaoxingTaskItem)
+
+internal val ChaoxingActivity.key get() = "$courseId:$classId:$activeId"
 
 /** 晚点名打卡用的真实定位（系统主动定位得到的 WGS-84 坐标 + 精度/来源/时间 + 反查地址） */
 data class EveningLocation(
@@ -132,13 +147,124 @@ class ChaoxingController(
         private set
     var noticesLoading by mutableStateOf(false)
         private set
+    var noticeDays by mutableStateOf(30)
+        private set
+    var noticeSyncedAt by mutableStateOf<Long?>(null)
+        private set
     var noticesError by mutableStateOf<String?>(null)
         private set
     var dialog by mutableStateOf<SignDialogState?>(null)
         private set
 
-    /** 首页是否已触发过课程/通知预取，避免返回首页时重复请求 */
-    private var homeDataRequested = false
+    private val writes = Channel<Unit>(Channel.CONFLATED)
+    private fun saveCache() { writes.trySend(Unit) }
+
+    private fun snapshot(owner: String) = ChaoxingSnapshot(
+        owner = owner, timetable = timetable, courses = courses, notices = notices,
+        noticeDays = noticeDays, noticeSyncedAt = noticeSyncedAt,
+        works = homeWorks.groupBy({ it.course.cacheKey }, { it.item }),
+        signs = homeSigns, checks = signChecks,
+    )
+
+    private fun restoreCache(cache: ChaoxingSnapshot) {
+        timetable = cache.timetable?.forToday()
+        courses = cache.courses
+        homeSigns = cache.signs
+        signChecks = cache.checks
+        homeWorks = courses.flatMap { course ->
+            cache.works[course.cacheKey].orEmpty().map { CourseWork(course, it) }
+        }
+        notices = cache.notices
+        noticeDays = cache.noticeDays
+        noticeSyncedAt = cache.noticeSyncedAt
+    }
+
+    internal var showingWorks by mutableStateOf(false)
+        private set
+    internal var homeSigns by mutableStateOf<List<ChaoxingActivity>>(emptyList())
+        private set
+    internal var homeWorks by mutableStateOf<List<CourseWork>>(emptyList())
+        private set
+    internal var signChecks by mutableStateOf<Map<String, ChaoxingPreSignStatus>>(emptyMap())
+        private set
+    private var loadingSigns by mutableStateOf(false)
+    private var loadingWorks by mutableStateOf(false)
+    private var signErrors by mutableStateOf<Map<String, String>>(emptyMap())
+    private var workErrors by mutableStateOf<Map<String, String>>(emptyMap())
+    internal val feedLoading get() = if (showingWorks) loadingWorks else loadingSigns
+    internal val feedFailures get() = if (showingWorks) workErrors.size else signErrors.size
+    private val feedJobs = mutableMapOf<Boolean, Job>()
+    private val requests = Semaphore(3)
+
+    internal fun selectFeed(works: Boolean) {
+        showingWorks = works
+    }
+
+    internal fun refreshSelectedFeed() {
+        if (coursesLoading || feedLoading) return
+        if (courses.isEmpty() || coursesError != null) loadCourses() else refreshFeed(showingWorks)
+    }
+
+    private fun refreshFeed(works: Boolean, targets: List<ChaoxingCourse> = courses) {
+        if (feedJobs[works]?.isActive == true || targets.isEmpty()) return
+        val generation = sessionGeneration
+        if (works) loadingWorks = true else loadingSigns = true
+        feedJobs[works] = scope.launch {
+            try {
+                coroutineScope {
+                    targets.forEach { course ->
+                        launch {
+                            if (works) updateWorks(course, generation) else updateSigns(course, generation)
+                        }
+                    }
+                }
+                if (generation == sessionGeneration) saveCache()
+            } finally {
+                if (generation == sessionGeneration) {
+                    if (works) loadingWorks = false else loadingSigns = false
+                }
+            }
+        }
+    }
+
+    private suspend fun updateWorks(course: ChaoxingCourse, generation: Int) {
+        val result = requests.withPermit { client.fetchWorks(course) }
+        if (generation != sessionGeneration) return
+        val key = course.cacheKey
+        when (result) {
+            is CampusResult.Failure -> workErrors += key to result.message
+            is CampusResult.Success -> {
+                workErrors -= key
+                homeWorks = homeWorks.filterNot { it.course.cacheKey == key } +
+                    result.data.map { CourseWork(course, it) }
+            }
+        }
+    }
+
+    private suspend fun updateSigns(course: ChaoxingCourse, generation: Int) = coroutineScope {
+        val result = requests.withPermit { client.fetchActivities(course) }
+        if (generation != sessionGeneration) return@coroutineScope
+        val key = course.cacheKey
+        when (result) {
+            is CampusResult.Failure -> signErrors += key to result.message
+            is CampusResult.Success -> {
+                signErrors -= key
+                homeSigns = homeSigns.filterNot { it.courseId == course.courseId && it.classId == course.classId } +
+                    result.data
+                for (activity in result.data) {
+                    val previous = signChecks[activity.key]
+                    if (activity.expiredAt(System.currentTimeMillis()) &&
+                        (previous == ChaoxingPreSignStatus.ALREADY_SIGNED || previous == ChaoxingPreSignStatus.EXPIRED)) continue
+                    launch {
+                        val check = requests.withPermit { client.preSign(activity) }
+                        if (generation == sessionGeneration && check is CampusResult.Success && signChecks[activity.key] == previous) {
+                            signChecks += activity.key to check.data
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /** 课程详情返回目标（来自「我的课程」页时回课程列表，否则回首页） */
     private var courseReturnStage: ChaoxingStage = ChaoxingStage.Home
@@ -194,13 +320,30 @@ class ChaoxingController(
 
     init {
         scope.launch {
+            for (signal in writes) {
+                val owner = account?.cacheOwner ?: continue
+                try {
+                    client.saveSnapshot(snapshot(owner))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 本机存储不可用时，仍保留当前进程内的最近成功数据。
+                    android.util.Log.w("Chaoxing", "无法保存学习通缓存")
+                }
+            }
+        }
+        scope.launch {
+            val generation = sessionGeneration
             val saved = withContext(Dispatchers.IO) {
                 runCatching { client.restoreSession() }.getOrNull()
             }
+            val cache = saved?.let { runCatching { client.loadSnapshot(it.cacheOwner) }.getOrNull() }
+            if (generation != sessionGeneration) return@launch
             if (saved != null) {
                 account = saved
+                cache?.let(::restoreCache)
                 stage = ChaoxingStage.Home
-                ensureHomeDataLoaded()
+                refreshOnOpen()
             } else {
                 stage = ChaoxingStage.Login
             }
@@ -222,8 +365,7 @@ class ChaoxingController(
                     notices = emptyList()
                     coursesLoading = false
                     noticesLoading = false
-                    homeDataRequested = false
-                    ensureHomeDataLoaded()
+                    refreshOnOpen()
                 }
                 is CampusResult.Failure -> {
                     loginBusy = false
@@ -233,24 +375,38 @@ class ChaoxingController(
         }
     }
 
-    fun logout() {
+    fun logout(): Job {
         // 同步作废旧账号会话：在途的课程/通知请求回来后不再写入状态
         sessionGeneration++
+        feedJobs.values.forEach { it.cancel() }
+        feedJobs.clear()
+        examsByCourse.clear()
+        loadingWorks = false
+        loadingSigns = false
+        workErrors = emptyMap()
+        signErrors = emptyMap()
+        account = null
+        timetable = null
+        timetableLoading = false
+        timetableError = null
+        courses = emptyList()
+        notices = emptyList()
+        showingWorks = false
+        homeSigns = emptyList()
+        homeWorks = emptyList()
+        signChecks = emptyMap()
+        noticeDays = 30
+        noticeSyncedAt = null
+        stage = ChaoxingStage.Boot
         coursesLoading = false
         noticesLoading = false
-        scope.launch {
+        return scope.launch {
             runCatching { client.logout() }
-            account = null
-            courses = emptyList()
             coursesError = null
             coursesLoading = false
-            notices = emptyList()
             noticesError = null
             noticesLoading = false
             dialog = null
-            timetable = null
-            timetableError = null
-            timetableLoading = false
             eveningCheck = null
             eveningError = null
             eveningNotice = null
@@ -261,16 +417,16 @@ class ChaoxingController(
             workSubmitted = false
             workEditing = false
             workModifyAvailable = false
-            homeDataRequested = false
             courseReturnStage = ChaoxingStage.Home
             stage = ChaoxingStage.Login
         }
     }
 
-    /** 首次进入首页时在后台预取课程与通知（不阻塞渲染，不重复请求） */
-    fun ensureHomeDataLoaded() {
-        if (homeDataRequested) return
-        homeDataRequested = true
+    /** 仅在恢复账号、登录成功和应用重新进入前台时同步。 */
+    fun refreshOnOpen() {
+        if (account == null) return
+        examsByCourse.clear()
+        reloadTimetable()
         loadCourses()
         loadNotices()
     }
@@ -284,7 +440,7 @@ class ChaoxingController(
     }
 
     fun loadCourses() {
-        if (coursesLoading) return
+        if (account == null || coursesLoading || loadingWorks || loadingSigns) return
         coursesLoading = true
         coursesError = null
         val generation = sessionGeneration
@@ -293,8 +449,17 @@ class ChaoxingController(
             if (generation != sessionGeneration) return@launch // 旧账号/已登出：丢弃回调
             when (result) {
                 is CampusResult.Success -> {
-                    courses = result.data
+                    courses = result.data.distinctBy { it.courseId to it.classId }
                     coursesLoading = false
+                    val keys = courses.map { it.cacheKey }.toSet()
+                    homeWorks = homeWorks.filter { it.course.cacheKey in keys }
+                    homeSigns = homeSigns.filter { "${it.courseId}:${it.classId}" in keys }
+                    signChecks = signChecks.filterKeys(homeSigns.map { it.key }.toSet()::contains)
+                    workErrors = workErrors.filterKeys(keys::contains)
+                    signErrors = signErrors.filterKeys(keys::contains)
+                    if (courses.isEmpty()) saveCache()
+                    refreshFeed(works = false)
+                    refreshFeed(works = true)
                 }
                 is CampusResult.Failure -> {
                     coursesLoading = false
@@ -304,16 +469,21 @@ class ChaoxingController(
         }
     }
 
-    fun loadNotices() {
-        if (noticesLoading) return
+    fun loadNotices(days: Int = noticeDays) {
+        if (account == null || noticesLoading) return
         noticesLoading = true
         noticesError = null
         val generation = sessionGeneration
         scope.launch {
-            val result = client.fetchNotices()
+            val result = client.fetchNotices(days)
             if (generation != sessionGeneration) return@launch // 旧账号/已登出：丢弃回调
             when (result) {
-                is CampusResult.Success -> notices = result.data
+                is CampusResult.Success -> {
+                    noticeDays = days
+                    noticeSyncedAt = System.currentTimeMillis()
+                    notices = result.data
+                    saveCache()
+                }
                 is CampusResult.Failure -> noticesError = result.message
             }
             noticesLoading = false
@@ -325,51 +495,63 @@ class ChaoxingController(
         if (origin is ChaoxingStage.Courses || origin is ChaoxingStage.Home) {
             courseReturnStage = origin
         }
-        stage = ChaoxingStage.Course(course = course)
         loadActivities(course)
     }
 
-    private fun loadActivities(course: ChaoxingCourse) {
-        stage = ChaoxingStage.Course(course = course, loading = true)
+    internal fun courseView(current: ChaoxingStage.Course): ChaoxingStage.Course {
+        val course = current.course
+        return current.copy(
+            activities = homeSigns.filter { it.courseId == course.courseId && it.classId == course.classId },
+            works = homeWorks.filter { it.course.cacheKey == course.cacheKey }.map { it.item },
+            loading = current.loading || coursesLoading || loadingSigns || loadingWorks,
+            error = signErrors[course.cacheKey],
+            tasksError = workErrors[course.cacheKey],
+        )
+    }
+
+    private val examsByCourse = mutableMapOf<String, List<ChaoxingTaskItem>>()
+
+    private fun loadActivities(course: ChaoxingCourse, force: Boolean = false) {
+        if (force) {
+            refreshFeed(false, listOf(course))
+            refreshFeed(true, listOf(course))
+        } else {
+            examsByCourse[course.cacheKey]?.let {
+                stage = ChaoxingStage.Course(course, loading = false, exams = it)
+                return
+            }
+        }
+        val pending = ChaoxingStage.Course(course = course, loading = true)
+        stage = pending
         scope.launch {
-            val result = client.fetchActivities(course)
-            val current = stage as? ChaoxingStage.Course
-            if (current == null || current.course.courseId != course.courseId) return@launch
-            val worksResult = client.fetchWorks(course)
             val examsResult = client.fetchExams(course)
-            val works = (worksResult as? CampusResult.Success)?.data.orEmpty()
-            val exams = (examsResult as? CampusResult.Success)?.data.orEmpty()
-            val tasksError = (worksResult as? CampusResult.Failure)?.message
-                ?: (examsResult as? CampusResult.Failure)?.message
-            stage = when (result) {
-                is CampusResult.Success -> ChaoxingStage.Course(
-                    course = course,
-                    loading = false,
-                    activities = result.data,
-                    works = works,
-                    exams = exams,
-                    tasksError = tasksError,
-                )
-                is CampusResult.Failure -> ChaoxingStage.Course(
-                    course = course,
-                    loading = false,
-                    error = result.message,
-                    works = works,
-                    exams = exams,
-                    tasksError = tasksError,
-                )
+            if (stage !== pending) return@launch
+            stage = when (examsResult) {
+                is CampusResult.Success -> {
+                    examsByCourse[course.cacheKey] = examsResult.data
+                    pending.copy(loading = false, exams = examsResult.data)
+                }
+                is CampusResult.Failure -> pending.copy(loading = false, examsError = examsResult.message)
             }
         }
     }
 
     fun reloadActivities() {
         val current = stage as? ChaoxingStage.Course ?: return
-        loadActivities(current.course)
+        if (current.loading) return
+        loadActivities(current.course, force = true)
     }
 
     fun back() {
         when (val current = stage) {
-            is ChaoxingStage.Work -> openCourse(current.course)
+            is ChaoxingStage.Work -> {
+                if (workSubmitting) return
+                workLoading = false
+                if (workSubmitted) refreshFeed(true, listOf(current.course))
+                if (current.fromHome) {
+                    stage = ChaoxingStage.Home
+                } else openCourse(current.course)
+            }
             is ChaoxingStage.Course -> stage = courseReturnStage
             ChaoxingStage.Courses,
             ChaoxingStage.Notices,
@@ -384,7 +566,7 @@ class ChaoxingController(
     // ---- 作业详情与本人提交 ----
 
     fun openWork(course: ChaoxingCourse, item: ChaoxingTaskItem) {
-        stage = ChaoxingStage.Work(course = course, item = item)
+        stage = ChaoxingStage.Work(course, item, fromHome = stage == ChaoxingStage.Home)
         workDetail = null
         workError = null
         workNotice = null
@@ -407,7 +589,8 @@ class ChaoxingController(
                 CampusResult.Failure("获取作业详情失败：${e.message ?: e::class.java.simpleName}", e)
             }
             val still = stage as? ChaoxingStage.Work
-            if (still != null && still.item.id == current.item.id) {
+            if (still !== current) return@launch
+            if (still != null) {
                 when (result) {
                     is CampusResult.Success -> {
                         val data = result.data
@@ -536,17 +719,29 @@ class ChaoxingController(
     /** 打开课表页：首次进入加载当前周 */
     fun openTimetable() {
         stage = ChaoxingStage.Timetable
-        if (timetable == null && !timetableLoading) loadTimetable(null)
     }
 
-    /** 加载指定周（null = 当前周） */
+    /** 切周复用整学期课表，不重新发起教务登录和课表请求。 */
     fun loadTimetable(week: Int?) {
-        if (timetableLoading) return
+        val table = timetable ?: return
+        timetable = table.forWeek(week ?: table.currentWeek)
+    }
+
+    fun reloadTimetable() {
+        if (account == null || timetableLoading) return
+        val generation = sessionGeneration
         timetableLoading = true
         timetableError = null
         scope.launch {
-            when (val result = client.fetchJwTimetable(week)) {
-                is CampusResult.Success -> timetable = result.data
+            val result = client.fetchJwTimetable()
+            if (generation != sessionGeneration) return@launch
+            when (result) {
+                is CampusResult.Success -> {
+                    val old = timetable
+                    timetable = if (old != null && old.semester == result.data.semester && old.week != old.currentWeek)
+                        result.data.forWeek(old.week) else result.data
+                    saveCache()
+                }
                 is CampusResult.Failure -> timetableError = result.message
             }
             timetableLoading = false
@@ -567,17 +762,13 @@ class ChaoxingController(
         loadTimetable(target)
     }
 
-    fun reloadTimetable() {
-        loadTimetable(timetable?.week)
-    }
-
     // ---- 晚点名打卡（智慧学工 · 查寝定位打卡） ----
 
     fun openEveningCheck() {
         stage = ChaoxingStage.EveningCheck
         eveningNotice = null
         eveningLocating = false
-        if (eveningCheck == null && !eveningLoading) loadEveningCheck()
+        loadEveningCheck()
     }
 
     fun loadEveningCheck() {
@@ -659,12 +850,18 @@ class ChaoxingController(
     }
 
     fun openSign(activity: ChaoxingActivity) {
-        dialog = SignDialogState(activity = activity)
+        val pending = SignDialogState(activity = activity)
+        dialog = pending
         scope.launch {
             val infoResult = client.fetchActiveInfo(activity.activeId)
+            if (dialog !== pending) return@launch
             val preResult = client.preSign(activity)
             val current = dialog ?: return@launch
-            if (current.activity.activeId != activity.activeId) return@launch
+            if (current !== pending) return@launch
+            if (preResult is CampusResult.Success && signChecks[activity.key] != preResult.data) {
+                signChecks += activity.key to preResult.data
+                saveCache()
+            }
             val errors = listOfNotNull(
                 (infoResult as? CampusResult.Failure)?.message,
                 (preResult as? CampusResult.Failure)?.message,
@@ -734,12 +931,15 @@ class ChaoxingController(
                     )
                     is ChaoxingSignOutcome.Failed -> dialog?.copy(
                         busy = false,
+                        signed = outcome.code == ChaoxingSignFailureCode.ALREADY_SIGNED,
                         message = outcome.message,
                         messageIsError = outcome.code != ChaoxingSignFailureCode.ALREADY_SIGNED,
                     )
                 }
             }
             if (dialog?.signed == true) {
+                signChecks += current.activity.key to ChaoxingPreSignStatus.ALREADY_SIGNED
+                saveCache()
                 // 成功后静默刷新当前课程活动列表
                 val currentStage = stage as? ChaoxingStage.Course
                 if (currentStage != null) reloadActivities()

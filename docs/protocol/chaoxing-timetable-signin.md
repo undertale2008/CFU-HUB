@@ -23,21 +23,15 @@ App 内 WebView 的 SSO 链路可用纯 HTTP 复现（`ChaoxingClient.fetchJwTim
 6. `GET /admin/api/getXskb?xnxq=&userId=&xqid=&week=&role=xs` → `{ret:0,data:{kckbData:[...]}}`
    - 每条为一节课：`kcmc` 课程名、`tmc` 教师、`croommc` 教室、`jxlmc` 教学楼、`xingqi` 星期(1-7)、`djc` 节次、`zc`/`zcstr` 周次、`xqmc` 校区、`xf` 学分、`ksxs` 考核方式、`jxbzc` 授课班级、`kcbh` 课程编号、`jxbid/pkid/id` 等
    - 同一门课连续节次是两条记录（如周一 3、4 节），UI 合并为「第3-4节」，时间取 `jcsjszList` 起止
-   - 真机结果（第17周，14 条合并为 8 个上课块）：周一 大学英语A(Ⅰ) 3-4 节 / 高等数学C（Ⅰ） 5-6 节 / 大学体育Ⅰ-塑形减脂 7-8 节；周二 无机及分析化学 3-4 节（实验楼0211）；周三 形势与政策 5-6 节（16-19周）；周四 高等数学C（Ⅰ） 3-4 节（单双周 5,7,…,19周）；周五 军事理论 9-10 节
+   - 真机验证：按周次过滤、连续节次合并和地点展示均正常，本文不记录个人课表。
    - 切「上一周」到第16周验证：12.14-12.20，形势与政策出现、部分课程变化；「本周」按钮回到第17周
 
 实现位置：`ChaoxingClient.fetchJwTimetable / openJwSession / jwCall`，模型 `ChaoxingJwTimetable / ChaoxingJwLesson / ChaoxingJwPeriod / ChaoxingJwWeek`，解析 `ChaoxingParsing.parseJwLessons / jwWeeksText`（含单测）；界面 `TimetableScreen`（周次切换、今天标记、无课提示）。
 
-## 2. 签到真实提交实测（2026-12-26 16:14 / 16:19）
+## 2. 签到验证
 
-测试方法：本人账号在官方学习通 App 新建课程 `CheckinTest`（默认班级，邀请码 64614492），再用同一账号通过邀请码以学生身份加入班级；在官方 App 教师端「班级 → 底部发起活动 → 课堂活动 → 签到」分别发起普通签到与签到码签到，然后用本 App（protocol `fetchActivities → fetchActiveInfo → preSign → sign`）提交。
+在专用测试班级验证普通签到和签到码签到。由本人确认后提交，再通过签到前检查核对结果。
 
-- **普通签到**（16:14，30 分钟）：
-  - 本 App 活动列表出现「普通签到 · 进行中」；打开弹窗 `preSign` 返回「可签到」；点「确认签到」→ `pptSign/stuSignajax` 返回成功 → 弹窗显示「✓ 签到成功」
-  - 再次打开弹窗：`preSign` 返回「已签到」，按钮禁用并提示「这场签到已经完成了，无需重复签到」
-  - 官方 App 教师端核对：「普通签到 · 已签：1 · 签到率 100%」
-- **签到码签到**（16:19，签到码 2026）：
-  - 弹窗要求输入签到码 → `checkSignCode` 通过 → `stuSignajax` 返回成功 → 「✓ 签到成功」
 - 未实测：手势（同一 `signCode` 链路，理论一致）、位置（需在教师设定范围内，未伪造定位）、二维码（需扫码 enc）、拍照/人脸（不支持，提示去官方客户端）。
 
 已知：活动列表的 `userStatus` 不能可靠表示已签到（参考 SuperXD 实测与本次观察），已签到状态以 `preSign` 为准。
@@ -112,11 +106,11 @@ JSON.stringify({
 
 ### 3.6 晚点名定位修复、坐标系对齐与人脸结论（2026-12-29 晚真机反馈）
 
-**现象**：用户人在宿舍（官方 App 页面地图显示已在蓝色范围内「已进入打卡范围」），本 App 却显示定位在校园北门附近并提示「不在查寝范围内」；官方页面「点击进行人脸识别签到」，本 App 顶部状态却写「可以打卡」。
+**现象**：使用缓存定位时可能错误判定范围；要求人脸识别时应提示使用官方客户端。
 
 **根因（代码 + 抓包证据）**：
 
-1. **旧定位过期**：`readCurrentLocation()` 只读 `LocationManager.getLastKnownLocation()`，拿到的是系统缓存的旧位置（北门附近），不是用户此刻在宿舍的新鲜定位。
+1. **旧定位过期**：`readCurrentLocation()` 只读 `LocationManager.getLastKnownLocation()`，拿到的是系统缓存的旧位置，不代表当前位置。
 2. **坐标系偏差**：智慧学工 H5（`captures/capture-<时间>.jsonl` 中 `mobile/static/js/async/61123.a28227b0.js`）使用 **百度地图 JS API**（`BMap.Point` / `BMap.Circle` / `BMap.Polygon` / `BMap.getDistance`，模块 `32022`），把 `batch.qdwz` 的 `lng/lat` 直接画到百度地图并按 `range`/`path` 判定；原生桥 `getLocation` 返回的坐标类型若不是 `bd09` 还会用 `BMap.Convertor` 转为 `bd09`。因此 **qdwz 是 BD-09 坐标**。Android `LocationManager` 返回 WGS-84，在赤峰直接比较的偏差为 WGS-84→GCJ-02 约 551 米、GCJ-02→BD-09 约 880 米、合计约 1384 米——即使只转 GCJ-02 仍会偏约 880 米，10 米半径下必然误判。
 3. **qdwz 实际字段**（来自 H5 模块 `32022` / `61123`）：每项 `{ lng, lat, range, path, zoom? }`，坐标 BD-09；`path` 非空（≥3 顶点）时官方按多边形围栏 `BMapLib.GeoUtils.isPointInPolygon` 判定，否则按以 `(lng,lat)` 为圆心、`range` 米为半径的圆判定（`BMap.getDistance <= range`）；`zoom` 只影响地图缩放。`pzyq` 为 `{status, rules, attchments, faceThreshold}`（`status: 0 无需 / 1 拍照 / 2 人脸`）。
 4. **状态文案矛盾**：`photoStatus=="2"` 时状态卡仍写「可以打卡」，与下方人脸要求冲突。
@@ -136,7 +130,7 @@ JSON.stringify({
 - 后续若确需支持：需要官方/学校提供合法的人脸活体 SDK 或其授权接口；在此之前统一引导到官方学习通 → 应用中心 → 赤峰大学智慧学工 → 晚点名打卡完成。
 
 **待真机验证**（22:30–23:30 窗口、本人宿舍内、真实定位）：
-1. 页面自动显示「正在获取最新定位…」后给出宿舍地址与新鲜时间；对比「展开定位诊断」中 WGS-84 / GCJ-02 / BD-09 与范围点，确认对齐后进入 10 米范围（若 BD-09 对齐后仍偏差较大，请用诊断截图反馈实际 `qdwz` 原文再校正）。
+1. 页面自动显示「正在获取最新定位…」后给出宿舍地址与新鲜时间；对比「展开定位诊断」中 WGS-84 / GCJ-02 / BD-09 与范围点，确认对齐后进入 10 米范围（若 BD-09 对齐后仍偏差较大，请使用脱敏后的诊断信息排查）。
 2. 首次授权定位权限、关闭/开启系统定位、飞行模式（无网络定位）等异常路径的提示。
 3. 位置打卡按钮可用后本人确认提交，核对官方端结果；若本次仍要求人脸识别，页面应显示「需人脸识别 · 请到官方完成」并能拉起官方学习通。
 4. 精度提示：在室内看精度是否 >50 米或 > 半径，按提示到窗边/开启 GPS 重试。
@@ -146,7 +140,7 @@ JSON.stringify({
 
 ## 4. 课程作业：详情、全题型作答与提交（2026-12-26 抓包 + 自建作业真机验证）
 
-抓包：`captures/capture-20261226-171651.jsonl`（官方 App 提交单题）；另在 `CheckinTest` 自建 `AutoTestWork` / `AutoTestAll`（单选+多选+判断+简答）/ `AutoTestFill`（填空 2 空）验证。
+验证方式：使用专用测试课程和合成题目，原始请求仅在本地保留。
 
 ### 4.1 详情链路（多题分页）
 
@@ -176,8 +170,8 @@ JSON.stringify({
   - 单选 `answer{id}=A`；多选 `answers{id}=AC`（去重排序大写字母拼接）；判断 `answer{id}=true|false`；
   - 填空 `blankNum{id}=1,2,` + 每空 `answer{id}{blankNo}=<p>文本</p>`；
   - 简答 `answer{id}` 与 `editorValue` 同一份 HTML：文字 `<p>…</p>`、图片 `<p><img class="ans-ued-img" src="…"></p>`、附件 `<div class="editor-iframe"><iframe class="attach-iframe" module="insertAttach" ...></iframe></div>`、语音 `<p><iframe class="ans-insertaudio-module" module="_insertaudio" ...></iframe></p>`。
-- 真机验证：`CheckinTest/AutoTestAll`（4 题：单选 1+1=? 选 B、多选选 A,C、判断选对、简答文字+相册图+txt 附件）提交成功 → 列表变「待批阅」；用 `selectWorkQuestionYiPiYue?questionLinkId=...&ut=s` 查看服务端保存的答案：客观题 B / AC / 对、简答含文字、750_1024 图片、`test_note.txt` 附件 iframe（objectid 完整）；随后对「待批阅」作业点「修改答案（重新提交）」，加入录音再次提交成功并覆盖原答案。
-- 说明：`AutoTestFill` 填空作业由 Python 实测同一提交协议（2 空）返回 `status:true`；Kotlin 端按同一字段拼装，界面每个空一个输入框。
+- 真机验证：客观题及简答题均能提交；待批阅状态支持修改重交。
+- 说明：测试 填空作业由 Python 实测同一提交协议（2 空）返回 `status:true`；Kotlin 端按同一字段拼装，界面每个空一个输入框。
 
 ### 4.3 图片上传
 
@@ -191,7 +185,7 @@ multipart：`fileType=jpg`、`filePart=<图片字节 filename=xxx.jpg>`；返回
 multipart：`upfile=<文件字节 filename=原文件名>`；返回 `{"state":"SUCCESS","objectid":"…","url":"/ueditorupload/read?objectId=…","original":"…","fileType":".txt","size":…}`。
 答案 HTML：`<div class="editor-iframe"><iframe class="attach-iframe" module="insertAttach" objectid=… filename=… filetype=… filesize=… name=Base64(URLEncode(JSON)) style="display:block;width:100%;height:74px"></iframe></div>`（name 的 JSON：`{"objectid","name","type","size"}`，与 FuckChaoxing buildAttachmentHtml 一致）。
 - 服务端有扩展名白名单：`.xml` 等返回 `{"status":false,"state":"暂不支持此类型文件","msg":"no permission"}`；客户端失败提示优先展示 `state`（如「附件上传失败：暂不支持此类型文件，no permission」）。普通 `.txt/.jpg/...` 可上传，界面限制 50MB。
-- 已真机验证：`ui.xml` 被拒并显示正确提示；`test_note.txt`（46B）上传成功并写入答案，服务端查看页可见附件 iframe。
+- 已验证不支持的文件类型会被拒绝，支持的附件可在查看页显示。
 
 ### 4.5 语音（录音）上传
 
@@ -200,7 +194,7 @@ multipart：`upfile=<文件字节 filename=原文件名>`；返回 `{"state":"SU
 成功（`status:true` + `objectid`）后插入音频条 HTML（来自 `add-audio.js audioIframeStr`）：
 `<p><iframe data="<objectid>" height="62px" width="auto" frameborder="0" allowtransparency="true" style="background-color:transparent;border-radius: 3px;overflow: hidden;z-index: 0;" scrolling="no" src="/ananas/common-modules/audioplay/audioplay.html?objectid=<objectid>" name="<文件名>" class="ans-insertaudio-module" module="_insertaudio" filename="<文件名>"></iframe></p>`
 - 客户端实现：`ChaoxingClient.uploadWorkAudio()` + `buildAudioHtml()`；界面 `WorkDetailScreen` 简答区「录音」按钮（`RECORD_AUDIO` 动态权限、`MediaRecorder` MPEG_4/AAC m4a 44.1kHz 64kbps 存 cacheDir，停止后读入内存作为待上传语音），支持移除与提交前确认汇总（图片 N 张 / 语音 N 条 / 附件 N 个）。
-- 已真机验证：`AutoTestAll` 修改答案 → 输入文字 + 录音「语音 1 · 17 秒 · 143 KB」→ 提交成功；服务端查看页存在 `ans-insertaudio-module` iframe（objectid 8ab09f9b094aa70cb410ae25d9a72c3b）。
+- 已验证简答题录音附件提交与查看。
 
 ### 4.6 会话/Cookie 注意点（真实 bug 修复）
 

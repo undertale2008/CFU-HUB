@@ -119,6 +119,20 @@ class ChaoxingCookieJar : CookieJar {
  */
 class ChaoxingSessionStore(private val credentials: CredentialStore) {
     private val json = Json { isLenient = true; ignoreUnknownKeys = true }
+    private val snapshotKey = "dashboard_v1"
+
+    suspend fun loadSnapshot(owner: String): ChaoxingSnapshot? {
+        val raw = credentials.get(SERVICE, snapshotKey) ?: return null
+        return try {
+            json.decodeFromString(ChaoxingSnapshot.serializer(), raw).takeIf { it.owner == owner }
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    suspend fun saveSnapshot(value: ChaoxingSnapshot) {
+        credentials.put(SERVICE, snapshotKey, json.encodeToString(ChaoxingSnapshot.serializer(), value))
+    }
 
     suspend fun save(cookies: String, account: ChaoxingAccount) {
         credentials.put(SERVICE, KEY_COOKIES, cookies)
@@ -169,6 +183,7 @@ class ChaoxingSessionStore(private val credentials: CredentialStore) {
     suspend fun clear() {
         credentials.remove(SERVICE, KEY_COOKIES)
         credentials.remove(SERVICE, KEY_ACCOUNT)
+        credentials.remove(SERVICE, snapshotKey)
     }
 
     private fun encodeAccount(account: ChaoxingAccount): String = buildJsonObject {

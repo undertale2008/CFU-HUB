@@ -57,7 +57,7 @@ val LocalCampusStyle = staticCompositionLocalOf {
     )
 }
 
-/** 全局页面背景：经典风格为纯色；SuperXD 风格绘制雾蓝/藕粉/暮紫柔和渐变与光晕 */
+/** 全局页面背景：经典风格为纯色；玻璃风格绘制蓝绿调雾面背景 */
 @Composable
 fun CampusAppBackground(
     modifier: Modifier = Modifier,
@@ -69,11 +69,10 @@ fun CampusAppBackground(
         Box(modifier = modifier.fillMaxSize().background(cs.background), content = content)
         return
     }
-    // 参考 SuperXD 雾蓝配色：浅色 #EFF3F5→#DFE7EE + fogSage/fogChampagne/fogPearl 三团雾光
     val dark = tokens.dark
-    val fogSage = if (dark) Color(0xFF28596C) else Color(0xFF9DCBE0)
-    val fogChampagne = if (dark) Color(0xFF59465C) else Color(0xFFE2BDD0)
-    val fogPearl = if (dark) Color(0xFF424C73) else Color(0xFFBEC1E4)
+    val fogSage = if (dark) Color(0xFF28596C) else Color(0xFF91C6E2)
+    val mist = if (dark) Color(0xFF22524E) else Color(0xFFA0D9CF)
+    val fogPearl = if (dark) Color(0xFF36446F) else Color(0xFFB4C2EB)
     val baseBrush = Brush.verticalGradient(
         colors = if (dark) {
             listOf(Color(0xFF141A22), Color(0xFF1A2430))
@@ -85,7 +84,7 @@ fun CampusAppBackground(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val fogAlpha = if (dark) 0.62f else 0.78f
+            val fogAlpha = if (dark) 0.48f else 0.64f
             // 右上：雾蓝（fogSage）
             val r1 = size.maxDimension * 0.62f
             drawCircle(
@@ -97,11 +96,11 @@ fun CampusAppBackground(
                 radius = r1,
                 center = Offset(w * 0.90f, h * 0.08f),
             )
-            // 左下：藕粉（fogChampagne）
+            // 左下：浅青
             val r2 = size.maxDimension * 0.58f
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(fogChampagne.copy(alpha = fogAlpha), Color.Transparent),
+                    colors = listOf(mist.copy(alpha = fogAlpha), Color.Transparent),
                     center = Offset(w * 0.02f, h * 0.94f),
                     radius = r2,
                 ),

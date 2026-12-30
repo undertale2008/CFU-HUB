@@ -19,6 +19,7 @@ data class ChaoxingAccount(
     val units: List<ChaoxingUnit> = emptyList(),
 )
 
+@Serializable
 data class ChaoxingCourse(
     val courseId: String,
     val classId: String,
@@ -46,6 +47,7 @@ enum class ChaoxingSignType(val code: String, val label: String) {
 }
 
 /** 课堂签到活动（活动列表里的条目） */
+@Serializable
 data class ChaoxingActivity(
     val activeId: String,
     val courseId: String,
@@ -60,6 +62,7 @@ data class ChaoxingActivity(
     val ext: String,
 ) {
     val ongoing: Boolean get() = status == 1
+    fun expiredAt(now: Long) = status == 2 || (endTime != null && endTime <= now)
 }
 
 /** 签到活动详情（getPPTActiveInfo） */
@@ -138,22 +141,69 @@ data class ChaoxingLessonTable(
 )
 
 /** 作业 / 考试列表条目（来自 HTML 列表页的 li[data]） */
+@Serializable
 data class ChaoxingTaskItem(
     val id: String,
     val title: String,
     val status: String,
     val detailUrl: String,
-)
+    val startTime: Long? = null,
+    val endTime: Long? = null,
+) {
+    val submitted: Boolean get() = when (status.trim()) {
+        "已交", "已提交", "已完成", "已批阅", "待批阅", "待批改", "已批改", "已评分", "已互评" -> true
+        else -> false
+    }
+    // 平台是否允许作答与列表归类不同：已交作业即使截止，也不是逾期未交。
+    fun closedAt(now: Long) = (endTime != null && endTime <= now) ||
+        listOf("过期", "已截止", "已结束", "逾期", "已超时").any { status.contains(it) }
+
+    fun groupAt(now: Long): WorkGroup = when {
+        submitted -> WorkGroup.SUBMITTED
+        endTime != null && now > endTime -> WorkGroup.OVERDUE
+        else -> WorkGroup.PENDING
+    }
+}
+
+enum class WorkGroup {
+    PENDING, SUBMITTED, OVERDUE;
+
+    val order: Comparator<ChaoxingTaskItem>
+        get() = when (this) {
+            PENDING -> compareBy<ChaoxingTaskItem> { it.endTime == null }.thenBy { it.endTime }
+            SUBMITTED, OVERDUE -> compareByDescending { it.startTime }
+        }
+}
 
 /** 通知 / 收件箱条目 */
+@Serializable
 data class ChaoxingNotice(
     val id: String,
     val title: String,
     val content: String,
     val timeMillis: Long?,
+    val unread: Boolean = false,
+    val workWindow: WorkWindow? = null,
 )
 
+@Serializable
+data class WorkWindow(
+    val courseId: String,
+    val classId: String,
+    val taskId: String,
+    val start: Long?,
+    val end: Long?,
+)
+
+fun ChaoxingTaskItem.withNoticeTimes(course: ChaoxingCourse, notices: List<ChaoxingNotice>): ChaoxingTaskItem {
+    val window = notices.firstNotNullOfOrNull { notice ->
+        notice.workWindow?.takeIf { it.courseId == course.courseId && it.classId == course.classId && it.taskId == id }
+    } ?: return this
+    return copy(startTime = startTime ?: window.start, endTime = endTime ?: window.end)
+}
+
 /** 赤峰大学教务课表：节次时间（jcsjszList） */
+@Serializable
 data class ChaoxingJwPeriod(
     val index: Int,
     val start: String,
@@ -161,6 +211,7 @@ data class ChaoxingJwPeriod(
 )
 
 /** 教务周次（zclist） */
+@Serializable
 data class ChaoxingJwWeek(
     val week: Int,
     val dateRange: String,
@@ -169,6 +220,7 @@ data class ChaoxingJwWeek(
 )
 
 /** 教务课表里的一门课（同一门课连续节次已合并为一条） */
+@Serializable
 data class ChaoxingJwLesson(
     val name: String,
     val teacher: String,
@@ -201,6 +253,7 @@ data class ChaoxingJwLesson(
 }
 
 /** 某一周的教务课表（含周次选项、节次时间与合并后的课程列表） */
+@Serializable
 data class ChaoxingJwTimetable(
     val semester: String,
     val currentWeek: Int,
@@ -211,6 +264,21 @@ data class ChaoxingJwTimetable(
     val periods: List<ChaoxingJwPeriod>,
     val lessons: List<ChaoxingJwLesson>,
 ) {
+    /** getXskb 返回整学期数据；切周只更新表头，课程由 activeInWeek 过滤。 */
+    fun forWeek(target: Int): ChaoxingJwTimetable {
+        if (target == week) return this
+        val info = weeks.firstOrNull { it.week == target }
+        if (info == null && (weeks.isNotEmpty() || target !in 1..30)) return this
+        return copy(week = target, weekRange = info?.dateRange.orEmpty(), startDate = info?.startDate.orEmpty())
+    }
+
+    fun forToday(today: java.time.LocalDate = java.time.LocalDate.now()): ChaoxingJwTimetable {
+        val date = today.toString()
+        val actual = weeks.firstOrNull { it.startDate.isNotBlank() && date in it.startDate..it.endDate }
+            ?.week ?: currentWeek
+        return copy(currentWeek = actual).forWeek(actual)
+    }
+
     fun timeRange(lesson: ChaoxingJwLesson): String {
         val start = periods.firstOrNull { it.index == lesson.startPeriod }?.start.orEmpty()
         val end = periods.firstOrNull { it.index == lesson.endPeriod }?.end.orEmpty()
@@ -273,6 +341,9 @@ data class ChaoxingWorkPage(
     val doHomeWorkPath: String,
     val summary: String,
     val tip: String,
+    val startTime: Long? = null,
+    val endTime: Long? = null,
+    val reviewPath: String = "",
 )
 
 /** 作业选项（单选/多选/判断） */
@@ -343,4 +414,6 @@ data class ChaoxingWorkDetail(
     val hint: String,
     val doHomeWorkUrl: String = "",
     val hidden: Map<String, String> = emptyMap(),
+    val startTime: Long? = null,
+    val endTime: Long? = null,
 )

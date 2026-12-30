@@ -61,7 +61,6 @@ import com.campushub.core.designsystem.LabelValueRow
 import com.campushub.core.designsystem.Pill
 import com.campushub.core.designsystem.SectionHeader
 import com.campushub.service.chaoxing.protocol.ChaoxingActivity
-import com.campushub.service.chaoxing.protocol.ChaoxingClient
 import com.campushub.service.chaoxing.protocol.ChaoxingEveningCheck
 import com.campushub.service.chaoxing.protocol.ChaoxingGeo
 import com.campushub.service.chaoxing.protocol.ChaoxingJwLesson
@@ -82,9 +81,7 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun ChaoxingFlow(client: ChaoxingClient, onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val controller = remember { ChaoxingController(client, scope) }
+fun ChaoxingFlow(controller: ChaoxingController, onBack: () -> Unit) {
     when (val stage = controller.stage) {
         ChaoxingStage.Boot -> {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -106,7 +103,7 @@ fun ChaoxingFlow(client: ChaoxingClient, onBack: () -> Unit) {
         }
         is ChaoxingStage.Course -> {
             BackHandler { controller.back() }
-            CourseScreen(controller = controller, stage = stage)
+            CourseScreen(controller = controller, stage = controller.courseView(stage))
         }
         is ChaoxingStage.Work -> {
             BackHandler { controller.back() }
@@ -211,6 +208,7 @@ private fun LoginScreen(controller: ChaoxingController, onBack: () -> Unit) {
 @Composable
 private fun CourseScreen(controller: ChaoxingController, stage: ChaoxingStage.Course) {
     val course = stage.course
+    val feed = rememberTaskFeed()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
@@ -224,7 +222,7 @@ private fun CourseScreen(controller: ChaoxingController, stage: ChaoxingStage.Co
         }
         item {
             SectionHeader(
-                title = "签到活动（近 7 天）",
+                title = "签到活动",
                 actionText = if (stage.loading) "刷新中…" else "刷新",
                 onAction = { controller.reloadActivities() },
             )
@@ -257,7 +255,7 @@ private fun CourseScreen(controller: ChaoxingController, stage: ChaoxingStage.Co
                 item {
                     CampusCard {
                         Text(
-                            text = "这门课近 7 天没有签到活动。老师发起签到后，下拉刷新或点右上角“刷新”即可看到。",
+                            text = "暂无签到活动。老师发起签到后，点击刷新即可查看。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -265,13 +263,13 @@ private fun CourseScreen(controller: ChaoxingController, stage: ChaoxingStage.Co
                 }
             }
             else -> {
-                items(stage.activities, key = { it.activeId }) { activity ->
-                    ActivityCard(activity = activity, onClick = { controller.openSign(activity) })
-                }
+                signFeed(feed, controller, stage.activities, showCourse = false)
             }
         }
         item { SectionHeader(title = "作业") }
-        item {
+        if (stage.works.isNotEmpty()) {
+            workFeed(feed, controller, stage.works.map { CourseWork(course, it) }, showCourse = false)
+        } else item {
             CampusCard {
                 when {
                     stage.tasksError != null -> Text(
@@ -279,51 +277,11 @@ private fun CourseScreen(controller: ChaoxingController, stage: ChaoxingStage.Co
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
-                    stage.works.isEmpty() -> Text(
+                    else -> Text(
                         text = if (stage.loading) "正在加载作业…" else "暂未查到作业。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    else -> Column {
-                        stage.works.forEachIndexed { index, work ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { controller.openWork(stage.course, work) }
-                                    .padding(vertical = 2.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = work.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (work.status.isNotBlank()) {
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Pill(
-                                            text = work.status,
-                                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "点击查看题目" + if (work.status == "未交" || work.status == "未提交") " / 作答" else "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            if (index != stage.works.lastIndex) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Hairline()
-                                Spacer(modifier = Modifier.height(6.dp))
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -331,6 +289,7 @@ private fun CourseScreen(controller: ChaoxingController, stage: ChaoxingStage.Co
         item {
             CampusCard {
                 when {
+                    stage.examsError != null -> Text(stage.examsError, color = MaterialTheme.colorScheme.error)
                     stage.loading && stage.exams.isEmpty() -> Text(
                         text = "正在加载考试…",
                         style = MaterialTheme.typography.bodySmall,
@@ -383,14 +342,46 @@ private fun CourseScreen(controller: ChaoxingController, stage: ChaoxingStage.Co
 }
 
 @Composable
-private fun ActivityCard(activity: ChaoxingActivity, onClick: () -> Unit) {
+internal fun TimeWindow(start: Long?, end: Long?) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf("开始时间" to start, "截止时间" to end).forEachIndexed { index, (label, time) ->
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                Text(
+                    text = time?.let(::formatDateTime) ?: "未提供",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = when {
+                        time == null -> colors.onSurfaceVariant
+                        index == 1 -> colors.primary
+                        else -> colors.onSurface
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ActivityCard(
+    activity: ChaoxingActivity,
+    check: ChaoxingPreSignStatus?,
+    showCourse: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val active = !activity.expiredAt(System.currentTimeMillis()) && check != ChaoxingPreSignStatus.EXPIRED
+    val signed = check == ChaoxingPreSignStatus.ALREADY_SIGNED
     CampusCard(
         modifier = Modifier.padding(vertical = 4.dp),
         onClick = onClick,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = activity.title.ifBlank { activity.signType.label },
+                text = if (showCourse) activity.courseName else activity.title.ifBlank { activity.signType.label },
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
@@ -398,9 +389,14 @@ private fun ActivityCard(activity: ChaoxingActivity, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.width(8.dp))
-            if (activity.ongoing) {
+            if (signed || active) {
                 Pill(
-                    text = "进行中",
+                    text = when {
+                        signed -> "已签到"
+                        check == ChaoxingPreSignStatus.READY -> "未签到"
+                        activity.ongoing -> "进行中"
+                        else -> "待核实"
+                    },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
@@ -413,19 +409,16 @@ private fun ActivityCard(activity: ChaoxingActivity, onClick: () -> Unit) {
             }
         }
         Spacer(modifier = Modifier.height(5.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Pill(
-                text = activity.signType.label,
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "${formatDateTime(activity.startTime)} - ${formatTimeOnly(activity.endTime)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Text(
+            text = listOfNotNull(
+                activity.title.takeIf { showCourse && it.isNotBlank() && it != "课堂签到" },
+                activity.signType.label,
+                if (check == ChaoxingPreSignStatus.NO_PERMISSION) "无权限" else null,
+            ).distinct().joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TimeWindow(activity.startTime, activity.endTime)
     }
 }
 
@@ -485,16 +478,7 @@ private fun SignDialog(controller: ChaoxingController, state: SignDialogState) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                val start = state.activity.startTime
-                val end = state.activity.endTime
-                if (start != null || end != null) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${formatDateTime(start)} - ${formatTimeOnly(end)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                TimeWindow(info?.startTime ?: state.activity.startTime, info?.endTime ?: state.activity.endTime)
                 Spacer(modifier = Modifier.height(10.dp))
                 Hairline()
                 Spacer(modifier = Modifier.height(10.dp))
@@ -916,6 +900,7 @@ private fun WorkDetailScreen(controller: ChaoxingController, stage: ChaoxingStag
                             )
                         }
                     }
+                    TimeWindow(detail.startTime, detail.endTime)
                     if (detail.summary.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -976,6 +961,12 @@ private fun WorkDetailScreen(controller: ChaoxingController, stage: ChaoxingStag
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            if (!editable) {
+                                q.options.forEach { option ->
+                                    Text("${option.label}. ${option.text}", modifier = Modifier.padding(top = 6.dp),
+                                        style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
                             if (editable) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 when (q.typeCode) {

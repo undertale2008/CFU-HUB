@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="com.campushub.service.tmall.protocol.TmallProtocolTest" tests="18" skipped="0" failures="0" errors="0" timestamp="2026-12-28T11:46:06" hostname="LAPTOP-AGN1H9EU" time="1.94">
+<testsuite name="com.campushub.service.tmall.protocol.TmallProtocolTest" tests="18" skipped="0" failures="0" errors="0" time="1.94">
   <properties/>
   <testcase name="json_mixedTypes_chineseNotEscaped" classname="com.campushub.service.tmall.protocol.TmallProtocolTest" time="0.194"/>
   <testcase name="parseQr_urlAndRawForms" classname="com.campushub.service.tmall.protocol.TmallProtocolTest" time="0.092"/>
