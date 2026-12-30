@@ -20,19 +20,19 @@ class TmallProtocolTest {
             linkedMapOf(
                 "isv" to "CAMPUS",
                 "businessType" to "WASH_AND_CARE",
-                "resNo" to "tmxy869451084947543",
+                "resNo" to "tmxy700000000000001",
                 "paymentChannel" to "TMXY_APP",
             ),
         )
         assertEquals(
-            """{"isv":"CAMPUS","businessType":"WASH_AND_CARE","resNo":"tmxy869451084947543","paymentChannel":"TMXY_APP"}""",
+            """{"isv":"CAMPUS","businessType":"WASH_AND_CARE","resNo":"tmxy700000000000001","paymentChannel":"TMXY_APP"}""",
             inner,
         )
         val outer = TmallJson.stringify(
             linkedMapOf("requestType" to "DEVICE_INFO_GET", "requestJson" to inner),
         )
         assertEquals(
-            """{"requestType":"DEVICE_INFO_GET","requestJson":"{\"isv\":\"CAMPUS\",\"businessType\":\"WASH_AND_CARE\",\"resNo\":\"tmxy869451084947543\",\"paymentChannel\":\"TMXY_APP\"}"}""",
+            """{"requestType":"DEVICE_INFO_GET","requestJson":"{\"isv\":\"CAMPUS\",\"businessType\":\"WASH_AND_CARE\",\"resNo\":\"tmxy700000000000001\",\"paymentChannel\":\"TMXY_APP\"}"}""",
             outer,
         )
     }
@@ -50,9 +50,9 @@ class TmallProtocolTest {
     @Test
     fun sign_goldenVectors() {
         val data =
-            """{"requestType":"DEVICE_INFO_GET","requestJson":"{\"isv\":\"CAMPUS\",\"businessType\":\"WASH_AND_CARE\",\"resNo\":\"tmxy869451084947543\",\"paymentChannel\":\"TMXY_APP\"}"}"""
+            """{"requestType":"DEVICE_INFO_GET","requestJson":"{\"isv\":\"CAMPUS\",\"businessType\":\"WASH_AND_CARE\",\"resNo\":\"tmxy700000000000001\",\"paymentChannel\":\"TMXY_APP\"}"}"""
         assertEquals(
-            "0d62dcbbe00e06239d258b72cd10158a",
+            "cfd51204852100e02feb6df196feab5b",
             TmallMtopClient.sign("8e1c9b7a5d2f4a6b", "1760000000000", "12574478", data),
         )
         val data2 = """{"campuses":["北京","A"],"n":500960,"ok":true,"nil":null}"""
@@ -96,11 +96,11 @@ class TmallProtocolTest {
     @Test
     fun parseQr_urlAndRawForms() {
         val cases = mapOf(
-            "https://share.confong.cn/xh?id=tmxy869451084947543" to "tmxy869451084947543",
-            "tmxy869451084947543" to "tmxy869451084947543",
-            "630102040" to "630102040",
-            "  https://share.confong.cn/xh?id=tmxy869451084947543&x=1  " to "tmxy869451084947543",
-            "https://share.confong.cn/xh?deviceCode=tmxy869451084947543" to "tmxy869451084947543",
+            "https://share.confong.cn/xh?id=tmxy700000000000001" to "tmxy700000000000001",
+            "tmxy700000000000001" to "tmxy700000000000001",
+            "700000001" to "700000001",
+            "  https://share.confong.cn/xh?id=tmxy700000000000001&x=1  " to "tmxy700000000000001",
+            "https://share.confong.cn/xh?deviceCode=tmxy700000000000001" to "tmxy700000000000001",
         )
         for ((raw, expect) in cases) {
             val d = TmallParsing.parseQr(raw)
@@ -116,8 +116,8 @@ class TmallProtocolTest {
 
     @Test
     fun scannedCode_deviceIdStripsTmxyPrefix() {
-        assertEquals("869451084947543", TmallParsing.parseQr("https://share.confong.cn/xh?id=tmxy869451084947543")!!.deviceId)
-        assertNull(TmallParsing.parseQr("630102040")!!.deviceId)
+        assertEquals("700000000000001", TmallParsing.parseQr("https://share.confong.cn/xh?id=tmxy700000000000001")!!.deviceId)
+        assertNull(TmallParsing.parseQr("700000001")!!.deviceId)
     }
 
     // ---- 设备信息解析 ----
@@ -125,8 +125,8 @@ class TmallProtocolTest {
     private val deviceInfoBody = """
         {"api":"mtop.tmall.campus.share.applet.general.device.info","data":{"data":{
           "deviceResponse":{
-            "deviceCode":"630102040","deviceId":"869451084947543","deviceName":"仰山A-2层直饮水机",
-            "address":"2层东侧","buildingName":"仰山公寓A","campusAreaName":"赤峰大学",
+            "deviceCode":"700000001","deviceId":"700000000000001","deviceName":"示例直饮水机",
+            "address":"测试点","buildingName":"示例楼","campusAreaName":"赤峰大学",
             "onlineStatus":"ONLINE","deviceCanUse":true,"runningStatus":"IDLE",
             "faultStatus":"WELL_FUNCTIONING","faultInfo":""
           },
@@ -136,12 +136,12 @@ class TmallProtocolTest {
 
     @Test
     fun parseDeviceInfo_extractsDeviceFields() {
-        val d = TmallParsing.parseDeviceInfo(deviceInfoBody, "tmxy869451084947543")
+        val d = TmallParsing.parseDeviceInfo(deviceInfoBody, "tmxy700000000000001")
         assertNotNull(d)
-        assertEquals("630102040", d!!.resNo)
-        assertEquals("869451084947543", d.deviceId)
-        assertEquals("仰山A-2层直饮水机", d.name)
-        assertEquals("仰山公寓A · 2层东侧", d.location)
+        assertEquals("700000001", d!!.resNo)
+        assertEquals("700000000000001", d.deviceId)
+        assertEquals("示例直饮水机", d.name)
+        assertEquals("示例楼 · 测试点", d.location)
         assertEquals("赤峰大学", d.campus)
         assertTrue(d.online)
         assertTrue(d.canUse)
@@ -155,29 +155,29 @@ class TmallProtocolTest {
         val body = deviceInfoBody
             .replace("\"onlineStatus\":\"ONLINE\"", "\"onlineStatus\":\"OFFLINE\"")
             .replace("\"isInBusinessTime\":true", "\"isInBusinessTime\":false")
-        val d = TmallParsing.parseDeviceInfo(body, "630102040")!!
+        val d = TmallParsing.parseDeviceInfo(body, "700000001")!!
         assertFalse(d.online)
         assertFalse(d.inBusinessTime)
         assertFalse(d.unlockable)
 
         val fault = deviceInfoBody.replace("\"faultInfo\":\"\"", "\"faultInfo\":\"滤芯到期\"")
-        assertEquals("滤芯到期", TmallParsing.parseDeviceInfo(fault, "630102040")!!.faultText)
-        assertFalse(TmallParsing.parseDeviceInfo(fault, "630102040")!!.unlockable)
+        assertEquals("滤芯到期", TmallParsing.parseDeviceInfo(fault, "700000001")!!.faultText)
+        assertFalse(TmallParsing.parseDeviceInfo(fault, "700000001")!!.unlockable)
     }
 
     @Test
     fun parseDeviceInfo_rejectsUnexpectedStructure() {
-        assertNull(TmallParsing.parseDeviceInfo("{}", "630102040"))
-        assertNull(TmallParsing.parseDeviceInfo("""{"data":{"data":{}}}""", "630102040"))
-        assertNull(TmallParsing.parseDeviceInfo("not json", "630102040"))
+        assertNull(TmallParsing.parseDeviceInfo("{}", "700000001"))
+        assertNull(TmallParsing.parseDeviceInfo("""{"data":{"data":{}}}""", "700000001"))
+        assertNull(TmallParsing.parseDeviceInfo("not json", "700000001"))
     }
 
     @Test
     fun parseStartResult_readsOrderIds() {
-        val body = """{"data":{"isvOrderId":"360584003","shareServiceInfoId":"353064725"},"ret":["SUCCESS::调用成功"]}"""
+        val body = """{"data":{"isvOrderId":"1001","shareServiceInfoId":"1002"},"ret":["SUCCESS::调用成功"]}"""
         val r = TmallParsing.parseStartResult(body)
-        assertEquals("360584003", r.isvOrderId)
-        assertEquals("353064725", r.serviceInfoId)
+        assertEquals("1001", r.isvOrderId)
+        assertEquals("1002", r.serviceInfoId)
         assertEquals(body, r.raw)
 
         val empty = TmallParsing.parseStartResult("""{"data":null}""")
@@ -270,15 +270,15 @@ class TmallProtocolTest {
     fun client_devices_addUpdateRemoveAndCap() = runBlocking {
         val client = TmallClient(MemoryStore())
         val d1 = TmallWaterDevice(
-            query = "tmxy869451084947543", resNo = "630102040", deviceId = "869451084947543",
-            name = "仰山A-2层直饮水机", address = "2层东侧", building = "仰山公寓A", campus = "赤峰大学",
+            query = "tmxy700000000000001", resNo = "700000001", deviceId = "700000000000001",
+            name = "示例直饮水机", address = "测试点", building = "示例楼", campus = "赤峰大学",
             online = true, canUse = true, inBusinessTime = true, runningStatus = "IDLE", faultText = "",
         )
         assertTrue(client.rememberDevice(d1) is CampusResult.Success)
         assertEquals(1, client.devices().size)
 
         // 同一 resNo 再导入只更新信息，不重复、不覆盖上次使用时间
-        val touched = client.touchDevice("630102040")
+        val touched = client.touchDevice("700000001")
         assertEquals(1, touched.size)
         assertTrue(touched.first().lastUsedAt > 0)
         val oldAt = client.devices().first().lastUsedAt
@@ -289,16 +289,16 @@ class TmallProtocolTest {
 
         // 上限 30 台
         repeat(29) { i ->
-            val r = client.rememberDevice(d1.copy(resNo = "6301020${10 + i}", deviceId = "dev$i"))
+            val r = client.rememberDevice(d1.copy(resNo = "7000000${10 + i}", deviceId = "dev$i"))
             assertTrue(r is CampusResult.Success)
         }
         assertEquals(30, client.devices().size)
-        val overflow = client.rememberDevice(d1.copy(resNo = "999999999"))
+        val overflow = client.rememberDevice(d1.copy(resNo = "700000099"))
         assertTrue(overflow is CampusResult.Failure)
 
-        val left = client.removeDevice("630102040")
+        val left = client.removeDevice("700000001")
         assertEquals(29, left.size)
-        assertFalse(left.any { it.resNo == "630102040" })
+        assertFalse(left.any { it.resNo == "700000001" })
     }
 
     @Test
@@ -307,15 +307,15 @@ class TmallProtocolTest {
         val q = client.queryDevice("not-a-qr")
         assertTrue(q is CampusResult.Failure)
 
-        val validQr = client.queryDevice("tmxy869451084947543")
+        val validQr = client.queryDevice("tmxy700000000000001")
         assertTrue(validQr is CampusResult.Failure)
         assertTrue((validQr as CampusResult.Failure).message.contains("请先导入"))
 
-        val unlock = client.unlock(TmallSavedDevice("630102040", "", "饮水机", "", 0))
+        val unlock = client.unlock(TmallSavedDevice("700000001", "", "饮水机", "", 0))
         assertTrue(unlock is CampusResult.Failure)
         assertTrue((unlock as CampusResult.Failure).message.contains("请先导入"))
 
-        val stop = client.stop("630102040", "360584003")
+        val stop = client.stop("700000001", "700000001")
         assertTrue(stop is CampusResult.Failure)
     }
 
@@ -326,7 +326,7 @@ class TmallProtocolTest {
         client.importCookies("cookie2=cm-secret")
         client.rememberDevice(
             TmallWaterDevice(
-                "630102040", "630102040", "869451084947543", "饮水机", "", "", "",
+                "700000001", "700000001", "700000000000001", "饮水机", "", "", "",
                 true, true, true, "IDLE", "",
             ),
         )

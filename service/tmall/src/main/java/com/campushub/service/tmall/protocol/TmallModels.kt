@@ -3,7 +3,7 @@ package com.campushub.service.tmall.protocol
 /** 饮水机二维码/设备号的解析结果 */
 data class TmallScannedCode(
     val raw: String,
-    /** 二维码里的编号：`tmxy...`（十多位）或纯数字资源号（如 630102040） */
+    /** 二维码里的编号：`tmxy...`（十多位）或纯数字资源号（如 700000001） */
     val code: String,
 ) {
     /** 去掉 tmxy 前缀后的设备 ID（纯数字资源号时为 null） */

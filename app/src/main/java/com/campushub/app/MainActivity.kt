@@ -5,6 +5,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.campushub.feature.chaoxing.ChaoxingController
+import com.campushub.service.chaoxing.protocol.ChaoxingClient
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -21,7 +26,26 @@ import com.campushub.core.designsystem.CampusHubTheme
 import com.campushub.core.designsystem.CampusVisualStyle
 import org.koin.core.context.GlobalContext
 
+class ChaoxingViewModel : ViewModel() {
+    val controller = ChaoxingController(GlobalContext.get().get<ChaoxingClient>(), viewModelScope)
+}
+
 class MainActivity : ComponentActivity() {
+    private val chaoxing by viewModels<ChaoxingViewModel>()
+    private var returning = false
+
+    override fun onStart() {
+        super.onStart()
+        // 冷启动由控制器恢复缓存后刷新；只对真正离开前台后的返回追加一轮同步。
+        if (returning) chaoxing.controller.refreshOnOpen()
+        returning = false
+    }
+
+    override fun onStop() {
+        returning = !isChangingConfigurations
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -46,7 +70,7 @@ class MainActivity : ComponentActivity() {
                 UiStyle.CLASSIC -> CampusVisualStyle.CLASSIC
             }
             CampusHubTheme(seedColor = Color(settings.themeColorArgb), darkTheme = dark, style = visualStyle) {
-                CampusHubRoot()
+                CampusHubRoot(chaoxing.controller)
             }
         }
     }

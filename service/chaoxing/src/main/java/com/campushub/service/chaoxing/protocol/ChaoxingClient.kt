@@ -4,6 +4,8 @@ import com.campushub.core.common.CampusResult
 import com.campushub.core.common.SchoolConfig
 import com.campushub.core.network.CampusHttp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -58,16 +60,29 @@ class ChaoxingClient(
     @Volatile
     private var xgxtTokenAt: Long = 0L
 
-    /** 恢复本地会话（Cookie + 账号），不发起网络请求；是否需要重登由后续业务请求判断 */
-    suspend fun restoreSession(): ChaoxingAccount? {
-        val store = sessionStore ?: return account
+    private val sessionLock = Mutex()
+
+    /** 路由切换只复用已恢复的账号，不反复把磁盘中的旧会话覆盖到内存。 */
+    suspend fun restoreSession(): ChaoxingAccount? = sessionLock.withLock {
+        account?.let { return@withLock it }
+        val store = sessionStore ?: return@withLock null
         store.loadCookies()?.let { cookieJar.decode(it) }
         val saved = store.loadAccount()
         if (saved != null) account = saved
-        return saved
+        saved
     }
 
-    suspend fun logout() {
+    suspend fun loadSnapshot(owner: String) = withContext(Dispatchers.IO) {
+        sessionLock.withLock { sessionStore?.loadSnapshot(owner) }
+    }
+
+    suspend fun saveSnapshot(value: ChaoxingSnapshot) = withContext(Dispatchers.IO) {
+        sessionLock.withLock {
+            if (account?.cacheOwner == value.owner) sessionStore?.saveSnapshot(value)
+        }
+    }
+
+    suspend fun logout() = sessionLock.withLock {
         cookieJar.clear()
         account = null
         xgxtToken = null
@@ -142,7 +157,8 @@ class ChaoxingClient(
                 return@withContext CampusResult.Failure(root.str("msg") ?: "获取课程列表失败")
             }
             val courses = mutableListOf<ChaoxingCourse>()
-            root.arr("channelList")?.forEach { element ->
+            val channels = root.arr("channelList") ?: return@withContext CampusResult.Failure("课程列表响应不完整")
+            channels.forEach { element ->
                 val channel = element as? JsonObject ?: return@forEach
                 val content = channel.obj("content") ?: return@forEach
                 // content.state == 0 表示在修课程；退课/归档课程跳过
@@ -246,7 +262,9 @@ class ChaoxingClient(
                         return@withContext CampusResult.Failure("签到检查失败：HTTP ${response.code}")
                     }
                     val html = response.body?.string().orEmpty()
-                    CampusResult.Success(ChaoxingParsing.parsePreSignStatus(html))
+                    val status = ChaoxingParsing.parsePreSignStatus(html)
+                        ?: return@withContext CampusResult.Failure("无法确认签到状态，请刷新或到学习通核实")
+                    CampusResult.Success(status)
                 }
             } catch (e: Exception) {
                 CampusResult.Failure("签到检查失败：${e.message ?: e::class.java.simpleName}", e)
@@ -328,7 +346,10 @@ class ChaoxingClient(
                 if (body.contains("passport2") || body.contains("用户登录")) {
                     return@withContext CampusResult.Failure("学习通会话已失效，请重新登录")
                 }
-                CampusResult.Success(ChaoxingParsing.parseTaskItems(body))
+                val tasks = ChaoxingParsing.parseTaskItems(body)
+                if (base.endsWith("/work/task-list")) {
+                    CampusResult.Success(tasks.map { if (it.submitted) it else withWorkTimes(course, it) })
+                } else CampusResult.Success(tasks)
             } catch (e: Exception) {
                 CampusResult.Failure("获取列表失败：${e.message ?: e::class.java.simpleName}", e)
             }
@@ -342,27 +363,41 @@ class ChaoxingClient(
     suspend fun fetchWorkDetail(course: ChaoxingCourse, item: ChaoxingTaskItem): CampusResult<ChaoxingWorkDetail> =
         withContext(Dispatchers.IO) {
             try {
-                val listReferer = "https://mooc1-api.chaoxing.com/work/task-list?courseId=${course.courseId}&classId=${course.classId}&cpi=${course.cpi}"
-                var workHtml = ""
-                var workPageUrl = item.detailUrl
-                http.newCall(
-                    Request.Builder()
-                        .url(item.detailUrl)
-                        .header("User-Agent", WEBVIEW_UA)
-                        .header("X-Requested-With", "com.chaoxing.mobile")
-                        .header("Referer", listReferer)
-                        .get()
-                        .build(),
-                ).execute().use { resp ->
-                    workPageUrl = resp.request.url.toString()
-                    workHtml = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException("作业详情失败：HTTP ${resp.code}")
-                }
+                val (workPageUrl, workHtml) = readWorkSummary(course, item)
                 if (workHtml.contains("passport2") || workHtml.contains("用户登录")) {
                     return@withContext CampusResult.Failure("学习通会话已失效，请重新登录")
                 }
                 val page = ChaoxingParsing.parseWorkPage(workHtml)
                     ?: return@withContext CampusResult.Failure("作业详情响应异常")
+                if (page.reviewPath.isNotBlank() && item.submitted &&
+                    (item.status != "待批阅" || page.doHomeWorkPath.isBlank() || item.closedAt(System.currentTimeMillis()))) {
+                    val reviewUrl = "https://mooc1-api.chaoxing.com/mooc-ans${page.reviewPath}"
+                    var review = fetchWorkPageHtml(reviewUrl, workPageUrl)
+                    val firstId = Regex("""<dl\b[^>]*\bdata=["'](\d+)["']""").find(review)?.groupValues?.get(1)
+                    if (firstId != null && review.contains("selectWorkQuestionYiPiYue") && !review.contains("singleQuesId")) {
+                        val params = ChaoxingParsing.extractWorkHidden(review)
+                        val builder = reviewUrl.toHttpUrlOrNull()!!.newBuilder()
+                            .removeAllQueryParameters("oldWorkId")
+                            .removeAllQueryParameters("knowledgeId")
+                            .setQueryParameter("questionLinkId", firstId)
+                            .setQueryParameter("isReport", "false")
+                            .setQueryParameter("isAccessibility", "0")
+                        params["answerId"]?.let { builder.setQueryParameter("workAnswerId", it) }
+                        params["stutus"]?.let { builder.setQueryParameter("status", it) }
+                        params["times"]?.let { builder.setQueryParameter("times", it) }
+                        review = fetchWorkPageHtml(builder.build().toString(), reviewUrl)
+                    }
+                    val questions = ChaoxingParsing.parseReviewQuestions(review)
+                    if (questions.isEmpty()) return@withContext CampusResult.Failure(
+                        if ("blankTips" in review) "学习通暂未开放批阅详情，请在官方端核实"
+                        else "未能读取批阅页题目，请重试或在学习通查看",
+                    )
+                    return@withContext CampusResult.Success(ChaoxingWorkDetail(
+                        workId = item.id, title = item.title, status = item.status, summary = page.summary,
+                        questions = questions, canSubmitText = false, hint = "已提交，仅查看题目",
+                        startTime = item.startTime ?: page.startTime, endTime = item.endTime ?: page.endTime,
+                    ))
+                }
                 if (page.doHomeWorkPath.isBlank()) {
                     return@withContext CampusResult.Success(
                         ChaoxingWorkDetail(
@@ -373,12 +408,15 @@ class ChaoxingClient(
                             questions = emptyList(),
                             canSubmitText = false,
                             hint = page.tip,
+                            startTime = page.startTime ?: item.startTime,
+                            endTime = page.endTime ?: item.endTime,
                         ),
                     )
                 }
                 val doPath = if (page.doHomeWorkPath.startsWith("/mooc-ans")) page.doHomeWorkPath else "/mooc-ans${page.doHomeWorkPath}"
                 val doUrl = "https://mooc1-api.chaoxing.com$doPath"
                 val baseHtml = fetchWorkPageHtml(doUrl, workPageUrl)
+                if ("blankTips" in baseHtml) return@withContext CampusResult.Failure("学习通未开放答题页，请在官方端核实作业状态")
                 if (baseHtml.contains("passport2") || baseHtml.contains("用户登录")) {
                     return@withContext CampusResult.Failure("学习通会话已失效，请重新登录")
                 }
@@ -410,7 +448,8 @@ class ChaoxingClient(
                 val fieldsOk = hidden["enc"].orEmpty().isNotBlank() &&
                     hidden["encWork"].orEmpty().isNotBlank() &&
                     hidden["workRelationAnswerId"].orEmpty().isNotBlank()
-                val canSubmit = parseError == null && allSupported && fieldsOk
+                if (questions.isEmpty()) return@withContext CampusResult.Failure(parseError ?: "未能读取题目，请重试")
+                val canSubmit = parseError == null && allSupported && fieldsOk && !item.closedAt(System.currentTimeMillis())
                 val hint = when {
                     parseError != null -> "$parseError，请刷新重试或到官方端完成"
                     questions.isEmpty() -> "未解析到题目，请到官方端作答"
@@ -428,6 +467,8 @@ class ChaoxingClient(
                         canSubmitText = canSubmit,
                         hint = hint,
                         doHomeWorkUrl = doUrl,
+                        startTime = page.startTime ?: item.startTime,
+                        endTime = page.endTime ?: item.endTime,
                         hidden = hidden,
                     ),
                 )
@@ -869,31 +910,70 @@ class ChaoxingClient(
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
 
-    /** 收件箱 / 通知：notice.chaoxing.com/apis/notice/pullNoticeData_v2（近 30 天） */
-    suspend fun fetchNotices(): CampusResult<List<ChaoxingNotice>> = withContext(Dispatchers.IO) {
+    private fun readWorkSummary(course: ChaoxingCourse, item: ChaoxingTaskItem): Pair<String, String> {
+        val referer = "https://mooc1-api.chaoxing.com/work/task-list?courseId=${course.courseId}&classId=${course.classId}&cpi=${course.cpi}"
+        val request = Request.Builder().url(item.detailUrl)
+            .header("User-Agent", WEBVIEW_UA)
+            .header("X-Requested-With", "com.chaoxing.mobile")
+            .header("Referer", referer)
+            .get().build()
+        require(request.url.isHttps && request.url.host.endsWith(".chaoxing.com"))
+        return http.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("作业详情失败：HTTP ${resp.code}")
+            resp.request.url.toString() to resp.body?.string().orEmpty()
+        }
+    }
+
+    /** 只读时间摘要，不进入答题页。 */
+    private suspend fun withWorkTimes(course: ChaoxingCourse, item: ChaoxingTaskItem): ChaoxingTaskItem =
+        withContext(Dispatchers.IO) {
+            if (item.startTime != null && item.endTime != null) return@withContext item
+            try {
+                val (_, html) = readWorkSummary(course, item)
+                val page = ChaoxingParsing.parseWorkPage(html) ?: return@withContext item
+                item.copy(startTime = item.startTime ?: page.startTime, endTime = item.endTime ?: page.endTime)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                item
+            }
+        }
+
+    /** 收件箱：首次加载近 30 天，也可手动扩展范围。 */
+    suspend fun fetchNotices(days: Int = 30): CampusResult<List<ChaoxingNotice>> = withContext(Dispatchers.IO) {
         val current = account ?: return@withContext CampusResult.Failure("请先登录学习通")
         try {
             val now = System.currentTimeMillis()
-            val since = now - 30L * 24 * 3600 * 1000
-            val query = ChaoxingCrypto.encParams(
-                linkedMapOf(
-                    "maxW" to "1000",
-                    "lastTime" to since.toString(),
-                    "puid" to current.puid,
-                    "lastId" to "",
-                    "tagTime" to since.toString(),
-                ),
-            ).entries.joinToString("&") { (k, v) -> "${ChaoxingCrypto.encodeComponent(k)}=${ChaoxingCrypto.encodeComponent(v)}" }
-            val body = execute(
-                Request.Builder()
-                    .url("https://notice.chaoxing.com/apis/notice/pullNoticeData_v2?$query")
-                    .header("User-Agent", NATIVE_UA)
-                    .get()
-                    .build(),
-            )
-            val notices = ChaoxingParsing.parseNotices(body)
-                ?: return@withContext CampusResult.Failure(describeError(body, "通知解析失败"))
-            CampusResult.Success(notices)
+            val since = now - days.coerceIn(1, 365) * 86_400_000L
+            val notices = mutableListOf<ChaoxingNotice>()
+            val seen = mutableSetOf<Pair<String, String>>()
+            var cursor = since.toString() to ""
+            while (true) {
+                if (!seen.add(cursor) || seen.size > 30) {
+                    return@withContext CampusResult.Failure("通知分页异常，请稍后刷新")
+                }
+                val query = ChaoxingCrypto.encParams(
+                    linkedMapOf(
+                        "maxW" to "1000",
+                        "lastTime" to cursor.first,
+                        "puid" to current.puid,
+                        "lastId" to cursor.second,
+                        "tagTime" to since.toString(),
+                    ),
+                ).entries.joinToString("&") { (k, v) -> "${ChaoxingCrypto.encodeComponent(k)}=${ChaoxingCrypto.encodeComponent(v)}" }
+                val body = execute(
+                    Request.Builder()
+                        .url("https://notice.chaoxing.com/apis/notice/pullNoticeData_v2?$query")
+                        .header("User-Agent", NATIVE_UA)
+                        .get()
+                        .build(),
+                )
+                val page = ChaoxingParsing.parseNoticePage(body)
+                    ?: return@withContext CampusResult.Failure(describeError(body, "无法读取通知，请刷新或重新登录"))
+                notices += page.items
+                cursor = page.next ?: break
+            }
+            CampusResult.Success(notices.sortedByDescending { it.timeMillis }.distinctBy { it.id })
         } catch (e: Exception) {
             CampusResult.Failure("获取通知失败：${e.message ?: e::class.java.simpleName}", e)
         }
@@ -981,7 +1061,9 @@ class ChaoxingClient(
             if (kbRoot.str("ret") != "0") {
                 return@withContext CampusResult.Failure(kbRoot.str("msg")?.takeIf { it.isNotBlank() } ?: "获取教务课表失败")
             }
-            val lessons = ChaoxingParsing.parseJwLessons(kbRoot.obj("data")?.arr("kckbData"))
+            val rows = kbRoot.obj("data")?.arr("kckbData")
+                ?: return@withContext CampusResult.Failure("教务课表数据不完整")
+            val lessons = ChaoxingParsing.parseJwLessons(rows)
             val weekInfo = weekList.firstOrNull { it.week == targetWeek }
             persist()
             CampusResult.Success(
@@ -1330,9 +1412,9 @@ class ChaoxingClient(
         return ChaoxingCrypto.deviceCodeFromOaid(oaid).also { deviceCode = it }
     }
 
-    private suspend fun persist() {
-        val store = sessionStore ?: return
-        val current = account ?: return
+    private suspend fun persist() = sessionLock.withLock {
+        val store = sessionStore ?: return@withLock
+        val current = account ?: return@withLock
         store.save(cookieJar.encode(), current)
     }
 

@@ -49,7 +49,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -76,15 +75,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.campushub.core.common.CampusResult
 import com.campushub.core.designsystem.Hairline
 import com.campushub.core.designsystem.LocalDockInsets
-import com.campushub.service.chaoxing.protocol.ChaoxingAccount
-import com.campushub.service.chaoxing.protocol.ChaoxingClient
 import com.campushub.service.chaoxing.protocol.ChaoxingJwLesson
 import com.campushub.service.chaoxing.protocol.ChaoxingJwPeriod
 import com.campushub.service.chaoxing.protocol.ChaoxingJwTimetable
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,20 +91,12 @@ import kotlin.math.roundToInt
  * 课表一级菜单的数据入口（挂到 CampusHubRoot 的底部「课表」tab 上，跨 tab 保留状态）。
  * 只读展示学习通/强智教务课表，不修改教务数据。
  */
-class ChaoxingTimetablePresenter(
-    private val client: ChaoxingClient,
-    private val scope: CoroutineScope,
-) {
-    var account by mutableStateOf<ChaoxingAccount?>(null)
-        private set
-    var timetable by mutableStateOf<ChaoxingJwTimetable?>(null)
-        private set
-    var loading by mutableStateOf(false)
-        private set
-    var booting by mutableStateOf(false)
-        private set
-    var error by mutableStateOf<String?>(null)
-        private set
+class ChaoxingTimetablePresenter(private val controller: ChaoxingController) {
+    val account get() = controller.account
+    val timetable get() = controller.timetable
+    val loading get() = controller.timetableLoading
+    val booting get() = controller.stage == ChaoxingStage.Boot
+    val error get() = controller.timetableError
 
     var showFullInfo by mutableStateOf(true)
     var showNonCurrent by mutableStateOf(true)
@@ -117,72 +104,10 @@ class ChaoxingTimetablePresenter(
     var detailLessons by mutableStateOf<List<ChaoxingJwLesson>?>(null)
         private set
 
-    private val cache = mutableMapOf<Int, ChaoxingJwTimetable>()
-
-    /** 每次进入课表 tab 时调用：未登录则恢复本地会话，已登录但没数据则拉一次 */
-    fun ensureLoaded() {
-        if (booting || loading) return
-        val live = client.account
-        if (live == null) {
-            if (account != null) {
-                account = null
-                timetable = null
-                cache.clear()
-                error = null
-            }
-            boot()
-            return
-        }
-        if (account == null || account?.uid != live.uid) {
-            account = live
-            timetable = null
-            cache.clear()
-            error = null
-        }
-        if (timetable == null) loadTimetable(null)
-    }
-
-    private fun boot() {
-        if (booting || loading) return
-        booting = true
-        scope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                runCatching { client.restoreSession() }.getOrNull()
-            }
-            booting = false
-            if (saved != null) {
-                account = saved
-                if (timetable == null) loadTimetable(null)
-            } else {
-                account = null
-            }
-        }
-    }
-
-    fun refresh() {
-        loadTimetable(timetable?.week, force = true)
-    }
-
-    fun retry() {
-        loadTimetable(timetable?.week, force = true)
-    }
-
-    fun goCurrentWeek() {
-        val t = timetable ?: return
-        if (t.week != t.currentWeek) loadTimetable(t.currentWeek)
-    }
-
-    fun shiftWeek(delta: Int) {
-        val t = timetable ?: return
-        val target = t.week + delta
-        val allowed = t.weeks.map { it.week }
-        if (allowed.isNotEmpty()) {
-            if (target !in allowed) return
-        } else if (target !in 1..30) {
-            return
-        }
-        loadTimetable(target)
-    }
+    fun refresh() = controller.reloadTimetable()
+    fun retry() = refresh()
+    fun goCurrentWeek() = controller.loadTimetable(null)
+    fun shiftWeek(delta: Int) = controller.shiftWeek(delta)
 
     fun openDetail(lessons: List<ChaoxingJwLesson>) {
         detailLessons = lessons
@@ -192,29 +117,6 @@ class ChaoxingTimetablePresenter(
         detailLessons = null
     }
 
-    private fun loadTimetable(week: Int?, force: Boolean = false) {
-        if (loading) return
-        if (!force && week != null) {
-            cache[week]?.let {
-                timetable = it
-                error = null
-                return
-            }
-        }
-        loading = true
-        error = null
-        scope.launch {
-            when (val result = client.fetchJwTimetable(week)) {
-                is CampusResult.Success -> {
-                    cache[result.data.week] = result.data
-                    timetable = result.data
-                    error = null
-                }
-                is CampusResult.Failure -> error = result.message
-            }
-            loading = false
-        }
-    }
 }
 
 // 课表网格尺寸（对照不高山上课程表：节次列 35dp、单周表头 40dp、行高 72dp、课程卡不透明度 0.85）
@@ -253,7 +155,6 @@ fun ChaoxingTimetableTab(
     onShowWeekendChange: (Boolean) -> Unit = {},
     onOpenChaoxing: () -> Unit,
 ) {
-    LaunchedEffect(Unit) { presenter.ensureLoaded() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dark = isSystemInDarkTheme()

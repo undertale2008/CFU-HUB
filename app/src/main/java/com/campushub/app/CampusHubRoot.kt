@@ -92,7 +92,7 @@ import com.campushub.feature.services.ServicesScreen
 import com.campushub.core.data.AppSettings
 import com.campushub.core.data.DarkMode
 import com.campushub.core.data.SettingsStore
-import com.campushub.service.chaoxing.protocol.ChaoxingClient
+import com.campushub.feature.chaoxing.ChaoxingController
 import com.campushub.service.contract.CampusService
 import com.campushub.service.contract.SessionState
 import com.campushub.service.quzhi.protocol.QzxyClient
@@ -140,16 +140,15 @@ private val topLevelDestinations = listOf(
 )
 
 @Composable
-fun CampusHubRoot() {
+fun CampusHubRoot(chaoxing: ChaoxingController) {
     val application = LocalContext.current.applicationContext as CampusHubApplication
     val services by application.registry.services.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute == null || topLevelDestinations.any { it.route == currentRoute }
-    val chaoxingClient = remember { GlobalContext.get().get<ChaoxingClient>() }
     val timetableScope = rememberCoroutineScope()
-    val timetablePresenter = remember { ChaoxingTimetablePresenter(chaoxingClient, timetableScope) }
+    val timetablePresenter = remember(chaoxing, chaoxing.account) { ChaoxingTimetablePresenter(chaoxing) }
     val settingsStore = remember { GlobalContext.get().get<SettingsStore>() }
     val settings by settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     var sessionStates by remember { mutableStateOf<Map<String, SessionState>>(emptyMap()) }
@@ -292,7 +291,8 @@ fun CampusHubRoot() {
                     onOpenService = openService,
                     onLogout = { id ->
                         timetableScope.launch {
-                            application.registry.find(id)?.let { runCatching { it.logout() } }
+                            if (id == "chaoxing") chaoxing.logout().join()
+                            else application.registry.find(id)?.let { runCatching { it.logout() } }
                             sessionStates = loadSessionStates(services)
                         }
                     },
@@ -339,7 +339,7 @@ fun CampusHubRoot() {
             }
             composable("chaoxing") {
                 ChaoxingFlow(
-                    client = chaoxingClient,
+                    controller = chaoxing,
                     onBack = { navController.popBackStack() },
                 )
             }

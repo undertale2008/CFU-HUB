@@ -200,21 +200,26 @@ private fun campusStyleTokens(
             tileBorder = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.8f)),
         )
     }
-    // SuperXD 风格：24dp 大圆角、乳白半透明卡片（alpha .91）、白描边（浅色 72% 白 / 深色 22% 雾蓝）
-    val glassCard = cs.surface.copy(alpha = if (dark) 0.88f else 0.91f)
-    val glassGroup = cs.surface.copy(alpha = if (dark) 0.86f else 0.90f)
-    val glassTile = cs.surface.copy(alpha = if (dark) 0.88f else 0.91f)
-    val glassBorder = if (dark) Color(0xFF5C7082).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.72f)
+    // 正文比快捷入口更实，边缘高光从左上向右下淡出。
+    val glassCard = cs.surface.copy(alpha = if (dark) 0.82f else 0.80f)
+    val glassGroup = cs.surface.copy(alpha = if (dark) 0.78f else 0.74f)
+    val glassTile = cs.surface.copy(alpha = if (dark) 0.72f else 0.66f)
+    val glassBorder = androidx.compose.ui.graphics.Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = if (dark) 0.21f else 0.95f),
+            Color.White.copy(alpha = if (dark) 0.06f else 0.32f),
+        ),
+    )
     return CampusStyleTokens(
         style = style,
         dark = dark,
-        cardShape = RoundedCornerShape(24.dp),
+        cardShape = RoundedCornerShape(20.dp),
         cardColor = glassCard,
         cardBorder = BorderStroke(1.dp, glassBorder),
         groupShape = RoundedCornerShape(24.dp),
         groupColor = glassGroup,
         groupBorder = BorderStroke(1.dp, glassBorder),
-        tileShape = RoundedCornerShape(24.dp),
+        tileShape = RoundedCornerShape(18.dp),
         tileColor = glassTile,
         tileBorder = BorderStroke(1.dp, glassBorder),
     )

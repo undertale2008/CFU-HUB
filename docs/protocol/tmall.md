@@ -22,11 +22,11 @@
 
 | 名字 | 示例 | 说明 |
 |---|---|---|
-| 二维码编号 | `tmxy869451084947543` | 带 `tmxy` 前缀，来自二维码 `id=` |
-| 设备 ID | `869451084947543` | 去掉前缀；`fund.*` 接口的 deviceId 才是它 |
-| 资源号 resNo | `630102040` | 水机编号，与设备 ID 无算术关系；**`water.start` 的 `deviceId` 要它**（用 `general.device.info` 的 `deviceResponse.deviceCode` 得到） |
+| 二维码编号 | `tmxy700000000000001` | 带 `tmxy` 前缀，来自二维码 `id=` |
+| 设备 ID | `700000000000001` | 去掉前缀；`fund.*` 接口的 deviceId 才是它 |
+| 资源号 resNo | `700000001` | 水机编号，与设备 ID 无算术关系；**`water.start` 的 `deviceId` 要它**（用 `general.device.info` 的 `deviceResponse.deviceCode` 得到） |
 
-- 二维码实测原文：`https://share.confong.cn/xh?id=tmxy869451084947543`；`/xh` 只是静态引导页。
+- 二维码格式示例：`https://share.confong.cn/xh?id=tmxy700000000000001`；`/xh` 只是静态引导页。
 - 解析规则：取 URL 的 `id` / `deviceCode` 参数，或在整串里找 `tmxy\d{10,20}`，否则整串为 9–20 位纯数字即 resNo。
 
 ## 2. 登录态（Cookie）——无法纯协议生成
@@ -86,15 +86,15 @@ sign = md5(token & t & appKey & data)      token = _m_h5_tk 的 "_" 前段（无
   - 单测 18 项全过（签名黄金向量、紧凑 JSON、二维码解析、设备/启动响应解析、Cookie 解析与域规则、客户端设备列表/导入校验/无会话失败提示等）。
   - 真机安装进入「天猫校园」页面正常（登录态卡片、扫码导入、设备列表、说明）。
   - 导入 Cookie：粘贴 `cookie2=fake_test; _m_h5_tk=tok_1` → 提示已导入（2 个 Cookie）→ 清除后恢复未导入。
-  - **相册选二维码识别**：用生成的 `https://share.confong.cn/xh?id=tmxy869451084947543` 二维码图片 → ZXing 解码 → 解析 → 调用 mtop `general.device.info` → 假 Cookie 返回登录态错误并显示「登录态已失效或无效，请重新导入天猫校园 Cookie」；证明扫码识别、解析、mtop 签名请求链路打通。
+  - **相册选二维码识别**：用生成的 `https://share.confong.cn/xh?id=tmxy700000000000001` 二维码图片 → ZXing 解码 → 解析 → 调用 mtop `general.device.info` → 假 Cookie 返回登录态错误并显示「登录态已失效或无效，请重新导入天猫校园 Cookie」；证明扫码识别、解析、mtop 签名请求链路打通。
 
 ### 6.2 2026-12-26 21:05–21:16（真实登录态 + 真实设备详情）
 
 - 获取登录态：用户在官方天猫校园 App 登录后，用 mitmproxy 抓取 `share.confong.cn` 请求，取请求头 Cookie（`.confong.cn` 域的 `cookie2`）。实测**只需 `cookie2=<32位hex>` 一条**即可完成 mtop 会话与 `_m_h5_tk` 自动握手（首调 `FAIL_SYS_TOKEN_EMPTY` 后自动重试成功），无需其它 cookie。
 - **设备信息获取方式与 TMallKey 完全一致**：二维码 `tmxy…` 或 9 位资源号 → `general.device.info`（包装式 `requestType=DEVICE_INFO_GET` + 内层 `{isv:CAMPUS, businessType:WASH_AND_CARE, resNo:<query>, paymentChannel:TMXY_APP}`）→ `deviceResponse.deviceCode` 即 resNo。本项目 `TmallClient.queryDevice()` 已按此实现（`TmallParsing.parseQr` 支持 URL `id=`/`deviceCode=`、裸 `tmxy\d{10,20}`、9–20 位纯数字）。
-- 用 TMallKey 自检设备 `630102040` 在真机 App 内实测：导入 `cookie2=...` → 输入 `630102040` → 查询成功，界面显示「已导入：凉水」，设备列表「凉水 / 观澜公寓B · 5楼西 / 编号 630102040」（返回数据为参考项目作者的学校设备：北京信息科技大学张家口校区；只读查询，验证后已从本机设备列表移除，未执行解锁）。
+- 已验证设备查询和列表展示，本文不记录实际设备位置与编号。
 - 未验证（待用户提供本人机器编号）：
-  - 用户所在学校（赤峰学院 · 10号公寓A区）饮水机的真实 `resNo`/二维码（此前屏摄照片无法解码，需清晰二维码图或二维码内容/9 位设备编号）；
+  - 仍需用本人可操作的设备验证，二维码及编号请勿提交。
   - `device.water.start` 解锁与 `device.water.stop` 暂停/结束（写操作，须本人在饮水机旁确认后执行；解锁后需按机器「开始/出水」键才出水，不按则超时 0 元结单）。
 - 备注：官方 App 的饮水页数据由 WebView 通过原生 mtop 通道加载（不走系统代理，抓包只能看到 HTML 文档）；因此设备列表页无法直接抓包得到接口流量，设备编号走扫码/手动输入即可。
 

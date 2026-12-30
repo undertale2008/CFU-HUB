@@ -224,7 +224,7 @@ private fun TmallHomeScreen(controller: TmallController, onBack: () -> Unit) {
                     onValueChange = { deviceInput = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("设备号 / 二维码内容（tmxy… 或 9 位设备号）") },
-                    placeholder = { Text("如 tmxy869451084947543 或 630102040") },
+                    placeholder = { Text("如 tmxy700000000000001 或 700000001") },
                     singleLine = true,
                     enabled = !controller.busy,
                 )

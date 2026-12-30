@@ -9,6 +9,11 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import java.time.LocalDateTime
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 
 /**
  * 学习通响应解析（纯函数，可单测）。
@@ -32,7 +37,7 @@ internal object ChaoxingParsing {
     fun parseActivities(body: String, courseId: String, classId: String, courseName: String): List<ChaoxingActivity>? {
         val root = parseObject(body) ?: return null
         val data = root.obj("data") ?: root
-        val list = data.arr("activeList") ?: return emptyList()
+        val list = data.arr("activeList") ?: return null
         val ext = extText(data["ext"])
         val result = mutableListOf<ChaoxingActivity>()
         list.forEach { element ->
@@ -42,8 +47,8 @@ internal object ChaoxingParsing {
             val activeId = item.str("id")?.takeIf { it.isNotBlank() && it != "0" } ?: return@forEach
             val signType = ChaoxingSignType.fromCode(item.str("otherId"))
             val title = normalizeActivityTitle(item.str("nameOne"))
-            val start = timestamp(item["startTime"])
-            val end = timestamp(item["endTime"])
+            val start = timestamp(item["startTime"] ?: item["starttime"])
+            val end = timestamp(item["endTime"] ?: item["endtime"])
             result += ChaoxingActivity(
                 activeId = activeId,
                 courseId = courseId,
@@ -74,8 +79,8 @@ internal object ChaoxingParsing {
             title = data.str("nameOne").orEmpty(),
             classId = data.str("clazzid").orEmpty(),
             courseId = data.str("courseId").orEmpty(),
-            startTime = timestamp(data["starttime"]),
-            endTime = timestamp(data["endTime"]),
+            startTime = timestamp(data["starttime"] ?: data["startTime"]),
+            endTime = timestamp(data["endTime"] ?: data["endtime"]),
             needCaptcha = data.int("ifNeedVCode") == 1,
             needFace = data.int("openCheckFaceFlag") == 1 || signInId != 0 || signOutId != 0,
             needLocation = data.int("ifopenAddress") == 1,
@@ -89,15 +94,15 @@ internal object ChaoxingParsing {
     }
 
     /** preSign 返回 HTML 页面，从页面文案 / 内嵌字段判断签到状态 */
-    fun parsePreSignStatus(html: String): ChaoxingPreSignStatus {
+    fun parsePreSignStatus(html: String): ChaoxingPreSignStatus? {
         if (html.contains("校验失败，未查询到活动数据")) return ChaoxingPreSignStatus.NO_PERMISSION
-        if (html.contains("下次早点哦")) return ChaoxingPreSignStatus.EXPIRED
         val matched = primaryAttendPattern.find(html) ?: signStatusPattern.find(html)
         val status = matched?.groupValues?.getOrNull(1)?.toIntOrNull()
-        return if (status != null && status in signedStatuses) {
-            ChaoxingPreSignStatus.ALREADY_SIGNED
-        } else {
-            ChaoxingPreSignStatus.READY
+        return when {
+            status != null && status in signedStatuses -> ChaoxingPreSignStatus.ALREADY_SIGNED
+            html.contains("下次早点哦") -> ChaoxingPreSignStatus.EXPIRED
+            status == 0 || html.contains("立即签到") -> ChaoxingPreSignStatus.READY
+            else -> null
         }
     }
 
@@ -203,6 +208,41 @@ internal object ChaoxingParsing {
     private val dateLike = Regex("^\\d{1,2}\\s*[.\\-/月]\\s*\\d{1,2}\\s*日?$")
 
 
+    private const val WORK_DATE = """\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?[ T]\d{1,2}:\d{2}(?::\d{2})?"""
+    private val workFormat = DateTimeFormatter.ofPattern("uuuu-M-d H:mm[:ss]").withResolverStyle(ResolverStyle.STRICT)
+    private val workRange = Regex("""($WORK_DATE)\s*(?:至|到|[-~～—–])\s*($WORK_DATE)""")
+
+    private val campusZone = ZoneId.of("Asia/Shanghai")
+    private val shortDate = Regex("""(\d{1,2}-\d{1,2} \d{1,2}:\d{2}(?::\d{2})?)""")
+
+    // 移动端 tmTimeNew 省略年份。取离查询时刻最近的学期，并保留跨年区间。
+    private fun shortWorkTime(text: String, label: String, anchor: Long): Long? {
+        val value = Regex("""(?:$label)\s*[:：]?\s*${shortDate.pattern}""").find(text)?.groupValues?.get(1)
+            ?: return null
+        val year = Instant.ofEpochMilli(anchor).atZone(campusZone).year
+        return (year - 1..year + 1).mapNotNull { timestamp(JsonPrimitive("$it-$value")) }
+            .minByOrNull { kotlin.math.abs(it - anchor) }
+    }
+
+    private fun workTimes(html: String, now: Long = System.currentTimeMillis()): Pair<Long?, Long?> {
+        val text = stripTags(html)
+        val range = workRange.find(text)?.groupValues
+        fun read(keys: String, label: String, index: Int): Long? {
+            val attribute = Regex("""(?i)\b(?:data-)?(?:$keys)\s*=\s*["']($WORK_DATE|\d{10,13})["']""")
+                .find(html)?.groupValues?.get(1)
+            val value = attribute ?: Regex("""(?:$label)\s*[:：]?\s*($WORK_DATE)""").find(text)?.groupValues?.get(1)
+                ?: range?.get(index) ?: return null
+            return timestamp(JsonPrimitive(value))
+        }
+        val startLabels = "开始时间|开放时间|开始答题时间"
+        val endLabels = "截止时间|结束时间|提交截止|截止"
+        val fullStart = read("start-?time|begin-?time", startLabels, 1)
+        val fullEnd = read("end-?time|deadline", endLabels, 2)
+        val start = fullStart ?: shortWorkTime(text, startLabels, fullEnd ?: now)
+        val end = fullEnd ?: shortWorkTime(text, endLabels, start ?: now)
+        return start to end
+    }
+
     /** 作业 / 考试列表页：li onclick="goTask(this)" data="详情URL" data1="id"，内嵌 <p>标题</p><span>状态</span> */
     fun parseTaskItems(html: String): List<ChaoxingTaskItem> {
         val result = mutableListOf<ChaoxingTaskItem>()
@@ -217,27 +257,67 @@ internal object ChaoxingParsing {
             val title = titlePattern.find(block)?.groupValues?.getOrNull(1)?.let { stripTags(it) }.orEmpty()
             if (title.isBlank()) return@forEach
             val status = statusPattern.find(block)?.groupValues?.getOrNull(1)?.let { stripTags(it) }.orEmpty()
-            val id = idPattern.find(block)?.groupValues?.getOrNull(1)
-                ?: Regex("""taskrefId=(\d+)""").find(url)?.groupValues?.getOrNull(1)
+            val id = Regex("""taskrefId=(\d+)""").find(url)?.groupValues?.getOrNull(1)
+                ?: idPattern.find(block)?.groupValues?.getOrNull(1)
                 ?: url.hashCode().toString()
-            result += ChaoxingTaskItem(id = id, title = title, status = status, detailUrl = url)
+            val (start, end) = workTimes(block)
+            result += ChaoxingTaskItem(id, title, status, url, start, end)
         }
         return result
     }
 
-    /** 通知 / 收件箱：pullNoticeData_v2 返回 data.list（字段随服务端版本略有差异，做宽松解析） */
-    fun parseNotices(body: String): List<ChaoxingNotice>? {
+    data class NoticePage(val items: List<ChaoxingNotice>, val next: Pair<String, String>?)
+
+    fun parseNotices(body: String) = parseNoticePage(body)?.items
+
+    /** 只有明确的空数组或末页元数据可以表示空箱，错误和未知响应交给上层提示。 */
+    fun parseNoticePage(body: String): NoticePage? {
         val root = parseObject(body) ?: return null
-        val data = root.obj("data") ?: return emptyList()
-        val list = data.arr("list") ?: data.arr("noticeList") ?: return emptyList()
-        return list.mapNotNull { element ->
-            val obj = element as? JsonObject ?: return@mapNotNull null
-            val id = obj.str("id") ?: obj.str("noticeId") ?: obj.str("msgId") ?: return@mapNotNull null
-            val title = obj.str("title") ?: obj.str("name") ?: obj.str("subject") ?: "通知"
-            val content = obj.str("content") ?: obj.str("summary") ?: obj.str("text") ?: ""
-            val time = timestamp(obj["createTime"] ?: obj["sendTime"] ?: obj["time"] ?: obj["lastTime"])
-            ChaoxingNotice(id = id, title = stripTags(title), content = stripTags(content).take(200), timeMillis = time)
+        if ("result" in root && root.str("result") !in setOf("1", "true")) return null
+        if (root.str("success") in setOf("0", "false")) return null
+        val data = root.obj("data") ?: root
+        val last = data.str("lastPage")
+        val next = if (last == "0" || last == "false") {
+            val offset = (data.str("lastValue") ?: data.str("offsetValue"))?.takeIf { it.isNotBlank() } ?: return null
+            offset to (data.str("lastAuxValue") ?: data.str("offsetAuxValue")).orEmpty()
+        } else null
+        val list = root.arr("data") ?: data.arr("list") ?: data.arr("noticeList")
+            ?: data.arr("data") ?: data.arr("items") ?: data.arr("records")
+            ?: return if (last in setOf("1", "true") && data.keys.all {
+                    it in setOf("lastValue", "lastAuxValue", "offsetAuxValue", "offsetValue", "lastPage", "pageSize", "total")
+                } && data.int("total") == 0
+            ) NoticePage(emptyList(), null) else null
+        val notices = list.mapNotNull { element ->
+            val row = element as? JsonObject ?: return@mapNotNull null
+            val obj = row.obj("notice") ?: row
+            val title = obj.str("title") ?: obj.str("name") ?: obj.str("subject") ?: obj.str("noticeTitle")
+            val content = listOf("content", "summary", "text", "noticeContent", "rtf_content")
+                .firstNotNullOfOrNull { obj.str(it)?.takeIf(String::isNotBlank) }
+            if (title.isNullOrBlank() && content.isNullOrBlank()) return@mapNotNull null
+            val time = listOf("sendTime", "insertTime", "createTime", "time", "lastTime", "updateTime")
+                .firstNotNullOfOrNull { timestamp(obj[it]) }
+            val id = listOf("noticeId", "id", "msgId", "uuid").firstNotNullOfOrNull {
+                obj.str(it)?.takeIf { value -> value.isNotBlank() && value != "0" }
+            } ?: row.str("id") ?: "local:$time:${title.hashCode()}:${content.hashCode()}"
+            val unread = (obj.str("isread") ?: obj.str("isRead")) in setOf("0", "false")
+            val window = if (title?.startsWith("作业") == true) noticeWindow(obj, content.orEmpty()) else null
+            ChaoxingNotice(id, stripTags(title.orEmpty()).ifBlank { "通知" }, stripTags(content.orEmpty()), time, unread, window)
         }
+        if (list.isNotEmpty() && notices.isEmpty()) return null
+        return NoticePage(notices.distinctBy { it.id }.sortedByDescending { it.timeMillis }, next)
+    }
+
+    private fun noticeWindow(row: JsonObject, content: String): WorkWindow? {
+        // 只提取通知中的关联编号，不打开通知链接，也不使用标题匹配同名作业。
+        val raw = unescapeHtml(row.toString()).replace("\\u0026", "&")
+        fun id(key: String) = Regex("""[?&]$key=(\d+)""", RegexOption.IGNORE_CASE)
+            .find(raw)?.groupValues?.get(1)
+        val task = id("taskrefId") ?: return null
+        val course = id("courseId") ?: return null
+        val clazz = id("classId") ?: return null
+        val (start, end) = workTimes(content)
+        if (start == null && end == null) return null
+        return WorkWindow(course, clazz, task, start, end)
     }
 
     fun stripTags(html: String): String {
@@ -270,10 +350,11 @@ internal object ChaoxingParsing {
     }
 
     private fun timestamp(value: JsonElement?): Long? {
-        val raw = when (value) {
-            is JsonPrimitive -> value.contentOrNull
-            else -> null
-        }?.toLongOrNull() ?: return null
+        val text = (value as? JsonPrimitive)?.contentOrNull?.trim() ?: return null
+        val raw = text.toLongOrNull() ?: return runCatching {
+            val date = text.replace('/', '-').replace('年', '-').replace('月', '-').replace("日", "").replace('T', ' ')
+            LocalDateTime.parse(date, workFormat).atZone(campusZone).toInstant().toEpochMilli()
+        }.getOrNull()
         if (raw <= 0) return null
         return if (raw < 100_000_000_000L) raw * 1000 else raw
     }
@@ -403,11 +484,12 @@ internal object ChaoxingParsing {
      * 作业详情页（task-work）：抽取「开始答题」的 doHomeWork 地址与摘要。
      * 页面 JS 里是 `location.origin + _CP_ + '/work/phone/doHomeWork?...'`，取引号内路径即可。
      */
-    fun parseWorkPage(html: String): ChaoxingWorkPage? {
+    fun parseWorkPage(html: String, now: Long = System.currentTimeMillis()): ChaoxingWorkPage? {
         if (html.isBlank()) return null
-        val marker = "/work/phone/doHomeWork?"
-        val m = Regex("""'(${Regex.escape(marker)}[^']+)'""").find(html)
-        val path = m?.groupValues?.get(1)?.replace("&amp;", "&").orEmpty()
+        fun link(endpoint: String) = Regex("""["'](?:/mooc-ans)?(/work/phone/$endpoint\?[^"']+)["']""")
+            .find(html)?.groupValues?.get(1)?.let(::unescapeHtml).orEmpty()
+        val path = link("doHomeWork")
+        val review = link("selectWorkQuestionYiPiYue")
         val summary = Regex("""<p[^>]*>\s*(共包含.*?)\s*</p>""", RegexOption.DOT_MATCHES_ALL)
             .find(html)?.groupValues?.get(1)?.let(::stripTags).orEmpty()
         val tip = when {
@@ -417,7 +499,34 @@ internal object ChaoxingParsing {
             html.contains("已截止") || html.contains("已过期") -> "作业已截止"
             else -> "当前不可作答（可能已提交、已截止或教师设置了限制）"
         }
-        return ChaoxingWorkPage(doHomeWorkPath = path, summary = summary, tip = tip)
+        val (start, end) = workTimes(html, now)
+        return ChaoxingWorkPage(path, summary, tip, start, end, review)
+    }
+
+    /** “查看作业”返回整份批阅卷，不是逐题答题表单。只展示题干和选项。 */
+    fun parseReviewQuestions(html: String): List<ChaoxingWorkQuestion> {
+        val blocks = Regex("""(?i)<div\b[^>]*\bclass\s*=\s*["'][^"']*\bsingleQuesId\b[^"']*["'][^>]*>""")
+            .findAll(html).toList()
+        fun div(cls: String) = Regex("""(?is)<div\b[^>]*class=["'][^"']*\b$cls\b[^"']*["'][^>]*>(.*?)</div>""")
+        val stem = div("qtContent")
+        val option = div("qtDetail")
+        val type = Regex("""(?is)<span[^>]*class=["'][^"']*\bstemGray\b[^"']*["'][^>]*>(.*?)</span>""")
+        return blocks.mapIndexedNotNull { index, marker ->
+            val block = html.substring(marker.range.last + 1, blocks.getOrNull(index + 1)?.range?.first ?: html.length)
+            val body = stem.find(block)?.groupValues?.get(1) ?: return@mapIndexedNotNull null
+            val caption = stripTags(type.find(block)?.groupValues?.get(1).orEmpty())
+            val label = caption.trimStart('(', '（').substringBefore('，').substringBefore(',').trim().ifBlank { "题目" }
+            val score = Regex("""([\d.]+)\s*分""").find(caption)?.groupValues?.get(1).orEmpty()
+            val options = option.findAll(block).mapNotNull { match ->
+                val parts = Regex("""^([A-Z])[.、．]\s*(.*)""").find(stripTags(match.groupValues[1])) ?: return@mapNotNull null
+                ChaoxingWorkOption(parts.groupValues[1], parts.groupValues[1], parts.groupValues[2])
+            }.toList()
+            ChaoxingWorkQuestion(
+                id = "review-$index", index = index, typeCode = "review", typeLabel = label,
+                content = stripTags(body).ifBlank { "图片题，请在学习通查看原题" },
+                score = score, options = options,
+            )
+        }
     }
 
     /** 提取答题页隐藏字段（有 name 用 name，否则用 id；含 uploadEnc/uploadUid/currentTime） */

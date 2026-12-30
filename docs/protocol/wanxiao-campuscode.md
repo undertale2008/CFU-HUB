@@ -136,11 +136,11 @@ generateTOTP_cToken=<"17" + cNumber19Sort + 5 位 iMac>
 
 ### 9.2 当前 5.8.37 实际接口（与 `CampusCodeServiceApi` 旧路径无关）
 
-1. **登录响应里的 `user.bindEcardInfo[0].param.scardsnr`** 直接给出 `cardsnr`（示例 `12345678`，其十进制即 `asn=305419896`，两者互为 hex；实际值以登录响应为准）。
+1. 卡片标识从本人登录响应读取，不在文档中保留实际值。
 2. **取密钥**（TSM 明文接口，不套 3DES 信封，`campusSign` 也不需要）：
    - `POST https://vmcard.59wanmei.com/tsm_iface/app_service.action`（`vmcard.17wanxiao.com` 同样可用），`Content-Type: application/json`。
    - 请求 JSON（`HceGetNewCapecKeyReq.toString()`）：
-     `{"appVersion":1050837101,"cardsnr":"12345678","command":"getNewCapecKey","customerCode":"804","imei":"<deviceId>","mobileModel":"<model>","msisdn":"<phone>","os":"android 15","partner":1,"sessionId":"<登录握手 sessionId>"}`
+     `{"appVersion":1050837101,"cardsnr":"<card-id>","command":"getNewCapecKey","customerCode":"804","imei":"<deviceId>","mobileModel":"<model>","msisdn":"<phone>","os":"android 15","partner":1,"sessionId":"<登录握手 sessionId>"}`
      - 需要**已登录的 sessionId**（仅完成握手未登录的 session 返回 `800122058 暂时无法提供服务`）；`imei` 不严格校验；`customerCode` 即登录用户 `customId`（804）。
    - 响应：`{"d":"...","e":"...","resultCode":0,"resultMessage":"success","t2":1,"t3":3,"time":"2026122701111100","version":"0011"}`；`time` 为服务器当前时间 `yyyyMMddHHmmss` + `00`（东八区），用于校准本机时钟；`d` 按整点轮换。
 3. **本地生成**：`timeDiff = serverTime - 本机时间`，`code = generateTOTP(d, e, System.currentTimeMillis() - timeDiff, scardsnr, t3, 6)`，二维码内容 = `code`。
@@ -158,5 +158,5 @@ generateTOTP_cToken=<"17" + cNumber19Sort + 5 位 iMac>
   - 旧会话未保存 `scardsnr` 时返回“缺少校园卡参数，请退出后重新登录一次完美校园以同步虚拟卡信息”。
 - `WanxiaoController` / `WanxiaoScreens`：首页新增校园码卡片，用 zxing `QRCodeWriter` 本地渲染二维码（不截图、不上传），每分钟自动刷新 + 手动刷新；提示仅本人使用。`WanxiaoService` 能力矩阵加入 `campus_code`。
 - 测试：`service/wanxiao/src/test/.../WanxiaoCampusCodeTest.kt` 4 条官方向量（23:10:54、23:11:54、00:20:18、00:57:38、01:00:38 等均验证）全过；总单测 9 项（WanxiaoCryptoTest 5 + WanxiaoCampusCodeTest 4）。
-- 真机冒烟：`dist/CampusHub-0.1.0-alpha-m18.apk`（sha256 `223e9e027d39c03385ebf3cbdfcbc95f551d8b8495813fe3441b4c81091f1cda`）已安装启动；实际登录/生成码需用本人登录态（本次联调触发过官方 `autoLogin` 旧 token，单会话策略可能已使旧 CampusHub 会话失效，重新登录一次即可同时拿到新的 `scardsnr`）。
+- 测试版本已验证启动，登录和展示须在本人设备上确认。
 - 安全/边界：仅展示本人校园码；不代刷、不保存二维码图片、不截图转发；不实现充值/挂失/改密。

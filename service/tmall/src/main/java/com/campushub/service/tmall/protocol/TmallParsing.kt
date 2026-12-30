@@ -14,7 +14,7 @@ object TmallParsing {
 
     /**
      * 解析饮水机二维码/编号。实测二维码原文形如
-     * `https://share.confong.cn/xh?id=tmxy869451084947543`；也接受裸 `tmxy...` 与纯数字资源号。
+     * `https://share.confong.cn/xh?id=tmxy700000000000001`；也接受裸 `tmxy...` 与纯数字资源号。
      */
     fun parseQr(text: String): TmallScannedCode? {
         val raw = text.trim()

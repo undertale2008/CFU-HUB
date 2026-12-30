@@ -3,8 +3,8 @@ package com.campushub.service.tmall.protocol
 /**
  * 天猫校园直饮水业务接口（全部走 mtop）。
  *
- * 命名陷阱（实测）：二维码 `tmxy869451084947543` → 去前缀是设备 ID `869451084947543`；
- * 但 `device.water.start` 的 `deviceId` 要的是**资源号 resNo**（如 630102040），
+ * 命名陷阱（实测）：二维码 `tmxy700000000000001` → 去前缀是设备 ID `700000000000001`；
+ * 但 `device.water.start` 的 `deviceId` 要的是**资源号 resNo**（如 700000001），
  * 两者无算术关系，必须先用 `general.device.info` 查到 `deviceCode`（= resNo）。
  */
 class TmallWaterApi(private val client: TmallMtopClient) {
