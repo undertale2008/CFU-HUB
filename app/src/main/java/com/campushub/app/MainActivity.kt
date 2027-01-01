@@ -6,8 +6,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.campushub.feature.chaoxing.ChaoxingController
 import com.campushub.service.chaoxing.protocol.ChaoxingClient
@@ -27,6 +29,10 @@ import com.campushub.core.designsystem.CampusHubTheme
 import com.campushub.core.designsystem.CampusVisualStyle
 import org.koin.core.context.GlobalContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class ChaoxingViewModel : ViewModel() {
@@ -59,6 +65,26 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val frameSettingsStore = GlobalContext.get().get<SettingsStore>()
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                frameSettingsStore.settings
+                    .map { it.testMode }
+                    .distinctUntilChanged()
+                    .collectLatest { enabled ->
+                        if (enabled) {
+                            FrameMetricsLogger.start(this@MainActivity)
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                FrameMetricsLogger.stop()
+                            }
+                        } else {
+                            FrameMetricsLogger.stop()
+                        }
+                    }
+            }
+        }
         setContent {
             val settingsStore = remember { GlobalContext.get().get<SettingsStore>() }
             val settings by settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())

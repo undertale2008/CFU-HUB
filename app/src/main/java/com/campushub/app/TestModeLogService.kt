@@ -73,7 +73,7 @@ class TestModeLogService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_test_log)
             .setContentTitle("测试模式已开启")
-            .setContentText("正在持续记录运行日志，关闭测试模式后停止")
+            .setContentText("正在记录运行日志与帧时间，关闭测试模式后停止")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

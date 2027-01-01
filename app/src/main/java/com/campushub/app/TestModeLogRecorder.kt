@@ -47,7 +47,10 @@ object TestModeLogRecorder {
             val appContext = context.applicationContext
             val newWriter = RollingLogWriter(appContext)
             writer = newWriter
-            newWriter.append("=== 测试模式开始 · ${now()} · pid=${android.os.Process.myPid()} ===")
+            newWriter.append(
+                "=== 测试模式开始 · ${now()} · pid=${android.os.Process.myPid()} · " +
+                    "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) ===",
+            )
             installCrashHandler(newWriter)
             val newSink: (String) -> Unit = { line -> newWriter.append("[protocol] $line") }
             sink = newSink

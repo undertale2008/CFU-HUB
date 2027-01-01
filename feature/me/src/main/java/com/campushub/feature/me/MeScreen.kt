@@ -199,9 +199,9 @@ fun MeScreen(
                             )
                             Text(
                                 text = if (testModeEnabled) {
-                                    "正在持续记录运行日志，关闭后停止"
+                                    "正在记录运行日志与帧时间，关闭后停止"
                                 } else {
-                                    "持续记录运行日志（含协议与崩溃），默认关闭"
+                                    "持续记录运行日志与帧时间（含协议与崩溃），默认关闭"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

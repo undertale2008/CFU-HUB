@@ -184,6 +184,7 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    LaunchedEffect(currentRoute) { FrameMetricsLogger.setScreen(currentRoute) }
     val showBottomBar = currentRoute == null || topLevelDestinations.any { it.route == currentRoute }
     val timetableScope = rememberCoroutineScope()
     val timetablePresenter = remember(chaoxing, chaoxing.account) { ChaoxingTimetablePresenter(chaoxing) }
