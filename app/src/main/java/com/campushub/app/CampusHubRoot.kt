@@ -24,6 +24,7 @@ import com.campushub.core.designsystem.DockInsets
 import com.campushub.core.designsystem.LocalCampusRootHandlesSystemBars
 import com.campushub.core.designsystem.CampusAppBackground
 import com.campushub.core.designsystem.CampusMotion
+import com.campushub.core.designsystem.CampusOverscrollHost
 import com.campushub.core.designsystem.CampusSharedElementHost
 import com.campushub.core.designsystem.CampusSharedKeys
 import com.campushub.core.designsystem.CampusVisualStyle
@@ -387,41 +388,43 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                 }
             }
             composable("me") {
-                MeScreen(
-                    services = services,
-                    sessionStates = sessionStates,
-                    chaoxingName = timetablePresenter.account?.name,
-                    onOpenService = openService,
-                    onLogout = { id ->
-                        timetableScope.launch {
-                            if (id == "chaoxing") chaoxing.logout().join()
-                            else application.registry.find(id)?.let { runCatching { it.logout() } }
-                            sessionStates = loadSessionStates(services)
-                        }
-                    },
-                    onOpenAppearance = { navController.navigate("me/appearance") },
-                    onOpenWidgets = { navController.navigate("me/widgets") },
-                    onOpenBackup = { navController.navigate("me/backup") },
-                    onOpenAbout = { navController.navigate("me/about") },
-                    testModeEnabled = settings.testMode,
-                    onTestModeChange = { enabled ->
-                        if (enabled &&
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            hostActivity != null &&
-                            ContextCompat.checkSelfPermission(
-                                hostActivity,
-                                Manifest.permission.POST_NOTIFICATIONS,
-                            ) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            ActivityCompat.requestPermissions(
-                                hostActivity,
-                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                                1001,
-                            )
-                        }
-                        timetableScope.launch { settingsStore.setTestMode(enabled) }
-                    },
-                )
+                CampusOverscrollHost {
+                    MeScreen(
+                        services = services,
+                        sessionStates = sessionStates,
+                        chaoxingName = timetablePresenter.account?.name,
+                        onOpenService = openService,
+                        onLogout = { id ->
+                            timetableScope.launch {
+                                if (id == "chaoxing") chaoxing.logout().join()
+                                else application.registry.find(id)?.let { runCatching { it.logout() } }
+                                sessionStates = loadSessionStates(services)
+                            }
+                        },
+                        onOpenAppearance = { navController.navigate("me/appearance") },
+                        onOpenWidgets = { navController.navigate("me/widgets") },
+                        onOpenBackup = { navController.navigate("me/backup") },
+                        onOpenAbout = { navController.navigate("me/about") },
+                        testModeEnabled = settings.testMode,
+                        onTestModeChange = { enabled ->
+                            if (enabled &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                hostActivity != null &&
+                                ContextCompat.checkSelfPermission(
+                                    hostActivity,
+                                    Manifest.permission.POST_NOTIFICATIONS,
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                ActivityCompat.requestPermissions(
+                                    hostActivity,
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                    1001,
+                                )
+                            }
+                            timetableScope.launch { settingsStore.setTestMode(enabled) }
+                        },
+                    )
+                }
             }
             composable("me/appearance") {
                 AppearanceScreen(
@@ -447,13 +450,15 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                 )
             }
             composable("me/about") {
-                AboutScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenUrl = { url, title ->
-                        navController.navigate("web?url=${Uri.encode(url)}&title=${Uri.encode(title)}")
-                    },
-                    onOpenLegal = { navController.navigate("me/legal") },
-                )
+                CampusOverscrollHost {
+                    AboutScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenUrl = { url, title ->
+                            navController.navigate("web?url=${Uri.encode(url)}&title=${Uri.encode(title)}")
+                        },
+                        onOpenLegal = { navController.navigate("me/legal") },
+                    )
+                }
             }
             composable("me/legal") {
                 AboutLegalScreen(onBack = { navController.popBackStack() })
