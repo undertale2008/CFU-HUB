@@ -103,6 +103,14 @@
 - **学校官网**：内置 WebView 打开 `www.cfu.edu.cn`。
 - **关于 / 免责声明与隐私**：版本、开发者、仓库地址、检查更新（GitHub Releases 预留）与免责声明三级页。
 
+### 🧪 测试模式（排查问题）
+
+- **入口**：「我的 → 设置与更多 → 测试模式」，默认关闭，开关状态保存在本机。
+- **抓取内容**：开启后持续记录本应用进程的 logcat、未捕获崩溃堆栈，以及 `ProtocolLog` 协议日志；关闭后立即停止，已有日志保留；应用重启后若开关仍打开会自动恢复采集。
+- **日志位置与大小**：应用私有目录 `files/test-mode-logs/`；当前文件 512 KB，保留 3 个历史文件（合计最多约 2 MB）。
+- **导出**：「导出日志」把当前日志合并写入公共目录 `Download/CFU-HUB-logs/CFU-HUB-test-<时间>.txt`（Android 10+ 使用 MediaStore，无需存储权限；Android 8/9 的回退路径可能因系统存储权限限制而失败）。
+- **限制与隐私**：只能抓取本应用进程的日志，不含系统或其他应用日志；日志不做脱敏，可能包含账号、Cookie、学号、设备号等信息，只保存在本机，导出或分享前请自行检查。
+
 ## 服务与能力
 
 | 服务 | 已实现能力 | 当前状态 |
@@ -181,17 +189,17 @@ CampusHub/
 
 - JDK 17
 - Android SDK Platform 36、Build-Tools 36.0.0、Platform-Tools
-- `local.properties` 指向本机 SDK（`sdk.dir=...`）
-- 工程路径包含中文时，AGP 会拒绝非 ASCII 路径；建议通过 Windows 目录联接（Junction）映射到 ASCII 路径构建
+- `local.properties` 指向本机 SDK（`sdk.dir=...`），或设置环境变量 `ANDROID_HOME` / `ANDROID_SDK_ROOT`
+- 工程路径包含中文或其他非 ASCII 字符时，AGP 可能拒绝构建；请通过 Windows 目录联接（Junction）或符号链接映射到 ASCII 路径后再构建
 
 ```bash
-# 建立 ASCII 路径联接（已存在可跳过）
-powershell -Command "New-Item -ItemType Junction -Path D:\CampusHubBuild -Target 'D:\CampusHubWorkspace\CampusHub'"
+# 工程路径包含非 ASCII 字符时，先映射到 ASCII 路径（示例路径请按实际修改）
+# Windows（PowerShell）：New-Item -ItemType Junction -Path C:\CampusHubBuild -Target "<工程路径>"
+# Linux / macOS：ln -s "<工程路径>" ~/CampusHubBuild
 
-cd /d/CampusHubBuild
-export JAVA_HOME=/d/DevTools/jdk-17.0.21.1+2
-export ANDROID_HOME=/d/DevTools/sdk
-export GRADLE_USER_HOME=/d/DevTools/gradle-home
+cd <ASCII 路径下的工程目录>
+export JAVA_HOME="<JDK 17 安装目录>"
+export ANDROID_HOME="<Android SDK 安装目录>"
 ./gradlew :app:assembleDebug
 ```
 
@@ -205,7 +213,7 @@ export GRADLE_USER_HOME=/d/DevTools/gradle-home
           :service:wanxiao:testDebugUnitTest \
           :service:daomeng:testDebugUnitTest
 
-# 或使用脚本
+# 或使用脚本（需先设置 JAVA_HOME / ANDROID_HOME）
 bash scripts/build-debug.sh
 ```
 
@@ -225,6 +233,9 @@ A：数据直接来自学校教务系统或对应服务接口，以官方系统�
 
 **Q：数据会上传到哪里？**
 A：没有自建服务器。账号/Cookie 加密保存在本机，课表、设置、取件码备忘只保存在本机；只会在你主动操作时与对应学校系统或第三方平台通信。
+
+**Q：应用出问题时怎么把日志发给开发者？**
+A：打开「我的 → 设置与更多 → 测试模式」，复现问题后关闭测试模式并点「导出日志」，文件会出现在 `Download/CFU-HUB-logs/`。日志默认关闭，只记录本应用，最多约 2 MB，可能包含账号、Cookie、设备号等敏感信息，外发前请检查。
 
 **Q：为什么XX功能打不开**
 A：因为还没抓接口或者单纯占位
@@ -250,7 +261,7 @@ A：闪动校园要顶号，而且不能代替它的核心功能，没意义
 - [25lwww/HBPU-Hub](https://github.com/25lwww/HBPU-Hub) — 半透明浮动 dock、快递取件入口、课表呈现与 README 写法参考
 - [huverse/SuperXD](https://github.com/huverse/SuperXD) — 学习通协议、雾光视觉与「磨砂玻璃」风格配色参考
 - [AneryCoft/course_helper](https://github.com/AneryCoft/course_helper)、[Sibuxiangx/LoveACE](https://github.com/Sibuxiangx/LoveACE)、[oNya685/UBAA](https://github.com/oNya685/UBAA)、[chiyuki0325/NEUPass](https://github.com/chiyuki0325/NEUPass) — 校园客户端功能与交互参考
-- [lmc2007/TMallKey](https://github.com/lmc2007/TMallKey)（MIT）— 天猫校园直饮水协议与签名思路（原仓库已按权利方要求清空，本项目仅保留协议结论）
+- [lmc2007/TMallKey](https://github.com/lmc2007/TMallKey)（MIT）— 天猫校园直饮水协议与签名思路
 - [chuhe0719/QuickJump](https://github.com/chuhe0719/QuickJump) — 快递身份码与待取快递深链方案
 - [fuqiuluo/wanxiao-campus](https://github.com/fuqiuluo/wanxiao-campus)、[yehu-imei/linyu](https://github.com/yehu-imei/linyu)、[Solbrilo/quzhi-campus-third-party](https://github.com/Solbrilo/quzhi-campus-third-party)、[trader-songyuan/daomengKJ](https://github.com/trader-songyuan/daomengKJ) — 完美校园、趣智校园、到梦空间协议参考
 

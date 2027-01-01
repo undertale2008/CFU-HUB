@@ -7,8 +7,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okhttp3.CookieJar
 
 class TmallProtocolTest {
 
@@ -264,6 +266,14 @@ class TmallProtocolTest {
         val restored = TmallClient(store).restore()
         assertEquals("cm-secret", restored?.get("cookie2"))
         assertEquals("tk_1", restored?.get("_m_h5_tk"))
+    }
+
+    @Test
+    fun client_defaultHttpClient_disablesOkHttpCookieJar() {
+        // OkHttp BridgeInterceptor 会无条件用 jar 覆盖手动 Cookie 头；Tmall 的 Cookie 必须由
+        // TmallMtopClient 自己管理，否则 mtop 首调 Set-Cookie 后导入的 .confong.cn cookie2 会丢。
+        val client = TmallClient(MemoryStore())
+        assertSame(CookieJar.NO_COOKIES, client.httpForTest().cookieJar)
     }
 
     @Test

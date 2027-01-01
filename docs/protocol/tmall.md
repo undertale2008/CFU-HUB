@@ -109,3 +109,51 @@ sign = md5(token & t & appKey & data)      token = _m_h5_tk 的 "_" 前段（无
   - 相册选图（`decodeQrFromUri`，最长边 1600 采样）与手动输入设备号保留为兜底；原「拍照扫二维码」按钮与 `TakePicture` 代码已删除。
 - 依赖：CameraX 1.4.2（camera-core / camera-camera2 / camera-lifecycle / camera-view）+ 已有 zxing core 3.5.3。
 - 验证：`:app:assembleDebug` 通过、`:service:tmall` 单测通过、dex 文案校验（扫描设备二维码 / 将饮水机二维码对准画面中央 / 打开手电筒 / 需要相机权限才能扫描设备二维码）通过，旧「拍照扫二维码」已不存在；**设备离线，未真机验证相机预览与识别**。
+
+## 7. 设备导入失败排查（2027-01-01）
+
+现象：同一账号在 TMallKey（`com.fktm.app`）里扫码添加饮水机正常，在 CFU-HUB 里扫码后添加不进来。
+
+已确认的实现差异：
+
+- **OkHttp CookieJar 顶掉手动 Cookie 头（已修复）**：参考项目
+  [lmc2007/TMallKey](https://github.com/lmc2007/TMallKey) 及其 fork
+  [KhalilJar/TMallKey](https://github.com/KhalilJar/TMallKey) 的 `MtopClient` 用 `HttpURLConnection` 手动拼
+  `Cookie` 头，没有 CookieJar；CFU-HUB 移植到 OkHttp 时用了 `CampusHttp.createClient("tmall")` 的
+  默认 `InMemoryCookieJar`。OkHttp 4.12 的 `BridgeInterceptor` 只要 jar 非空，就会无条件用 jar 内容
+  覆盖请求上手动设置的 `Cookie` 头。mtop 响应几乎都会 `Set-Cookie`（包括 `.taobao.com` 域的
+  `cookie2` 和 `_m_h5_tk`），因此导入的 `.confong.cn` `cookie2` 在第一次握手后就被顶掉，后续请求
+  掉校园登录态（常见回 `GET_CAMPUS_USER_ERROR` / `FAIL_SYS_SESSION_EXPIRED`）。
+  - 修复：`TmallClient` 默认客户端改用 `CampusHttp.createClient("tmall", cookieJar = CookieJar.NO_COOKIES)`，
+    Cookie 完全交给 `TmallMtopClient` 自己的 map + `TmallCookieRules.absorb` 管理。
+  - 回归：`TmallProtocolTest.client_defaultHttpClient_disablesOkHttpCookieJar` 断言默认客户端不用 CookieJar。
+- **登录态快照可能过期/不完整（未证实为本次原因，仍是长期使用风险）**：TMallKey 在每次扫码/解锁前会从官方天猫校园自动拉最新
+  Cookie（LSPatch socket 或 root），并做 CM 层探测；CFU-HUB 只保存导入时的一份快照，没有自动刷新。
+  若 TMallKey / 官方 App 之后重新登录，旧 `cookie2` 可能被服务端作废；CFU-HUB 需要重新导入。
+  TMallKey 的 `WaterCookies` 注释还指出 `sg` / `sgcookie` / `wk_cookie2` / `_w_tb_nick` 等 Cookie
+  可能参与校园身份识别；粘贴导入时应复制完整 Cookie 头，或直接用「从官方天猫校园读取（需 root）」。
+- **多个 `cookie2` 的域问题**：`cookie2` 在 `.confong.cn` 与 `.taobao.com` 各有一条，校园身份只认
+  confong 那条。root 读取路径已按域合并（confong 优先）；粘贴路径没有域信息，若出现多个 `cookie2`
+  只能取最后一条（日志会记录 `dupCookie2` 数量，不记录值）。
+- **相机扫码路径此前未真机验证**（见上一节）：新增 `TmallScan` 日志（相机绑定、首帧、识别成功）
+  用于区分“没扫出二维码”和“扫出后接口失败”。
+- **未发现两个 App 同时安装会冲突**：两者数据独立；接口签名只有
+  `md5(token & t & appKey & data)`，不涉及 Android ID / 设备指纹；添加设备是
+  `general.device.info` 查询后**本机保存**，没有服务端“绑定设备”调用，TMallKey 里已添加不会阻止。
+  2027-01-01 在同一台手机、同一账号下复测添加成功。理论上仍有账号级 `cookie2` 失效（属于登录态过期）
+  或两端交替刷新 `_m_h5_tk` 的可能，各自会重新握手。
+
+复现/取证步骤：
+
+1. 安装带测试模式的最新 debug 包，打开「我的 → 设置与更多 → 测试模式」。
+2. 进入「天猫校园」，确认顶部显示已导入登录态（记录 Cookie 数量），然后扫码（或从相册选图/手动输入设备号）。
+3. 在「我的 → 设置与更多 → 导出日志」导出到 `Download/CFU-HUB-logs/`，把日志交给排查者。
+4. 日志关键字：`TmallScan`（扫码是否识别）、`TmallFlow`（是否进入 importDevice / 是否未登录）、
+   `TMALLMTOP` 与 `[tmall]` / `[tmall-mtop]`（握手、ret 错误码、Set-Cookie 名称与域；**不记录 Cookie 值**）。
+
+复测结果（2027-01-01）：安装含 CookieJar 修复与测试模式的包后，扫码识别成功（`TmallScan: QR decoded`），
+解析出设备码并进入 `importDevice`；首次 `general.device.info` 返回 `FAIL_SYS_TOKEN_EMPTY`（令牌为空），
+握手重试后成功，随后 `deviceInfo ok` 与 `rememberDevice ok`，设备保存到本机列表。导入的 Cookie 共 32 个
+键、包含 `cookie2`（`dupCookie2=1`），接口可正常通过校园身份校验；旧包日志中的
+`FAIL_SYS_SESSION_EXPIRED` 未再出现。本次未验证解锁/暂停等写操作；`cookie2` 的来源域未在日志中单独验证。
+本文档不记录本次的真实设备号、设备名、`resNo` 与 `traceId`。

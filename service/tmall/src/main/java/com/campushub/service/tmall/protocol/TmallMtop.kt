@@ -1,5 +1,6 @@
 package com.campushub.service.tmall.protocol
 
+import com.campushub.core.network.ProtocolLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -118,7 +119,14 @@ object TmallCookieRules {
             if (!first.contains('=')) continue
             val name = first.substringBefore('=', "").trim()
             if (name.isEmpty()) continue
-            if (name == "cookie2" && cookies.containsKey("cookie2") && !isConfongScoped(raw)) continue
+            if (name == "cookie2") {
+                val confongScoped = isConfongScoped(raw)
+                if (cookies.containsKey("cookie2") && !confongScoped) {
+                    ProtocolLog.record("tmall-mtop", "skip cookie2 Set-Cookie (non-confong domain)")
+                    continue
+                }
+                ProtocolLog.record("tmall-mtop", "absorb cookie2 Set-Cookie (confong=$confongScoped)")
+            }
             cookies[name] = first.substringAfter('=', "")
         }
     }
@@ -224,13 +232,27 @@ class TmallMtopClient(
                 throw TmallMtopException(listOf("NETWORK_ERROR::${e.message ?: e::class.java.simpleName}"))
             }
             absorb(setCookies)
+            if (setCookies.isNotEmpty()) {
+                val summary = setCookies.joinToString(",") { setCookie ->
+                    val name = setCookie.substringBefore('=').trim()
+                    val domain = Regex("(?i)domain=([^;]+)")
+                        .find(setCookie)?.groupValues?.get(1)?.trim().orEmpty()
+                    "$name@$domain"
+                }
+                ProtocolLog.record("tmall-mtop", "call $api attempt=$attempt setCookie=$summary")
+            }
 
             val ret = parseRet(body)
             if (ret.isNotEmpty() && ret[0].startsWith("SUCCESS")) {
                 // 加强校验：ret[0] 形如 OK::success 或 SUCCESS::调用成功
+                ProtocolLog.record("tmall-mtop", "call $api ok attempt=$attempt")
                 return@withContext body
             }
             val err = TmallMtopException(ret, body)
+            ProtocolLog.record(
+                "tmall-mtop",
+                "call $api failed attempt=$attempt ret=$ret keys=${cookies.keys.joinToString(",")}",
+            )
             android.util.Log.w("TMALLMTOP", "call $api attempt=$attempt ret=$ret cookies=${cookies.keys} body=${body.take(180)}")
             last = err
             if (attempt < maxRetry && err.retryable) continue

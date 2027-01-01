@@ -30,4 +30,5 @@ dependencies {
     implementation(libs.datastore.preferences)
     implementation(libs.koin.android)
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
 }

@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import com.campushub.feature.chaoxing.ChaoxingController
 import com.campushub.service.chaoxing.protocol.ChaoxingClient
@@ -25,6 +26,8 @@ import com.campushub.core.data.UiStyle
 import com.campushub.core.designsystem.CampusHubTheme
 import com.campushub.core.designsystem.CampusVisualStyle
 import org.koin.core.context.GlobalContext
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class ChaoxingViewModel : ViewModel() {
     val controller = ChaoxingController(GlobalContext.get().get<ChaoxingClient>(), viewModelScope)
@@ -39,6 +42,13 @@ class MainActivity : ComponentActivity() {
         // 冷启动由控制器恢复缓存后刷新；只对真正离开前台后的返回追加一轮同步。
         if (returning) chaoxing.controller.refreshOnOpen()
         returning = false
+        // 应用回到前台时补拉测试模式常驻服务（后台启动前台服务可能受系统限制）
+        val settingsStore = GlobalContext.get().get<SettingsStore>()
+        lifecycleScope.launch {
+            if (settingsStore.settings.first().testMode) {
+                TestModeLogService.start(this@MainActivity)
+            }
+        }
     }
 
     override fun onStop() {

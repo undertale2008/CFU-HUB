@@ -1,5 +1,6 @@
 package com.campushub.feature.tmall
 
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -58,6 +59,7 @@ class TmallController(
             cookieCount = session?.size ?: 0
             devices = withContext(Dispatchers.IO) { runCatching { client.devices() }.getOrDefault(emptyList()) }
             stage = TmallStage.HOME
+            Log.i("TmallFlow", "init restored cookies=$cookieCount loggedIn=$loggedIn")
         }
     }
 
@@ -145,8 +147,13 @@ class TmallController(
      */
     fun importDevice(input: String) {
         val text = input.trim()
-        if (text.isEmpty() || busy) return
+        Log.i("TmallFlow", "importDevice enter busy=$busy loggedIn=$loggedIn len=${text.length}")
+        if (text.isEmpty() || busy) {
+            Log.i("TmallFlow", "importDevice ignored empty=${text.isEmpty()} busy=$busy")
+            return
+        }
         if (!loggedIn) {
+            Log.w("TmallFlow", "importDevice ignored: not logged in")
             notice = "请先导入天猫校园登录态（Cookie）再查询设备"
             noticeIsError = true
             return
@@ -179,8 +186,12 @@ class TmallController(
                     }
                     notice = status
                     noticeIsError = false
+                    Log.i("TmallFlow", "importDevice success resNo=${device.resNo} saved=${devices.size}")
                 }
-                is CampusResult.Failure -> handleFailure(result.message)
+                is CampusResult.Failure -> {
+                    Log.w("TmallFlow", "importDevice failed: ${result.message}")
+                    handleFailure(result.message)
+                }
             }
             busy = false
         }

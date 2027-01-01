@@ -7,6 +7,7 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
@@ -81,13 +82,26 @@ class InMemoryCookieJar : CookieJar {
 object ProtocolLog {
     private const val MAX_LINES = 300
     private val lines = ArrayDeque<String>()
+    private val sinks = CopyOnWriteArrayList<(String) -> Unit>()
 
-    @Synchronized
     fun record(serviceId: String, message: String) {
-        lines.addLast("[$serviceId] $message")
-        while (lines.size > MAX_LINES) lines.removeFirst()
+        val line = "[$serviceId] $message"
+        synchronized(this) {
+            lines.addLast(line)
+            while (lines.size > MAX_LINES) lines.removeFirst()
+        }
+        sinks.forEach { sink -> runCatching { sink(line) } }
     }
 
     @Synchronized
     fun tail(count: Int = 80): List<String> = lines.takeLast(count)
+
+    /** 测试模式将协议日志同步落盘；移除后恢复默认行为。 */
+    fun addSink(sink: (String) -> Unit) {
+        if (!sinks.contains(sink)) sinks.add(sink)
+    }
+
+    fun removeSink(sink: (String) -> Unit) {
+        sinks.remove(sink)
+    }
 }
