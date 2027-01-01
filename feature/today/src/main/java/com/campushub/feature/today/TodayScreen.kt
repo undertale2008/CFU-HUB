@@ -42,6 +42,7 @@ import com.campushub.core.designsystem.CampusGroupCard
 import com.campushub.core.designsystem.CampusListItem
 import com.campushub.core.designsystem.CampusPageScaffold
 import com.campushub.core.designsystem.CampusSpacing
+import com.campushub.core.designsystem.CampusSharedKeys
 import com.campushub.core.designsystem.EmptyState
 import com.campushub.core.designsystem.ErrorState
 import com.campushub.core.designsystem.FooterNote
@@ -52,6 +53,7 @@ import com.campushub.core.designsystem.SectionHeader
 import com.campushub.core.designsystem.SkeletonRows
 import com.campushub.core.designsystem.StateTag
 import com.campushub.core.designsystem.StateTone
+import com.campushub.core.designsystem.campusSharedBounds
 import com.campushub.feature.chaoxing.ChaoxingTimetablePresenter
 import com.campushub.service.chaoxing.protocol.ChaoxingJwLesson
 import com.campushub.service.chaoxing.protocol.ChaoxingJwTimetable
@@ -269,6 +271,11 @@ private fun CodeEntryRow(
         ) {
             CodeEntry(
                 modifier = Modifier.weight(1f),
+                sharedKey = if (presenter.wanxiaoLoggedIn) {
+                    CampusSharedKeys.route("code/wanxiao")
+                } else {
+                    CampusSharedKeys.service("wanxiao")
+                },
                 title = "校园码",
                 status = if (presenter.wanxiaoLoggedIn) "已登录" else "未登录",
                 action = if (presenter.wanxiaoLoggedIn) "点击亮码" else "去登录",
@@ -280,6 +287,11 @@ private fun CodeEntryRow(
             val useCode = presenter.useCode
             CodeEntry(
                 modifier = Modifier.weight(1f),
+                sharedKey = if (presenter.quzhiLoggedIn) {
+                    CampusSharedKeys.route("code/quzhi")
+                } else {
+                    CampusSharedKeys.service("quzhi")
+                },
                 title = "洗澡码",
                 status = when {
                     !presenter.quzhiLoggedIn -> "未登录"
@@ -299,6 +311,7 @@ private fun CodeEntryRow(
             )
             CodeEntry(
                 modifier = Modifier.weight(1f),
+                sharedKey = CampusSharedKeys.service("tmall"),
                 title = "饮水机",
                 status = if (presenter.tmallLoggedIn) "${presenter.devicesCount} 台已存" else "未导入",
                 action = if (presenter.tmallLoggedIn) "去接水" else "去导入",
@@ -317,9 +330,11 @@ private fun CodeEntry(
     tone: StateTone,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    sharedKey: String? = null,
 ) {
     Column(
         modifier = modifier
+            .campusSharedBounds(sharedKey)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 6.dp),

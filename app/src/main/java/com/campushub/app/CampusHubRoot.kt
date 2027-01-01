@@ -6,7 +6,9 @@ import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -22,6 +24,8 @@ import com.campushub.core.designsystem.DockInsets
 import com.campushub.core.designsystem.LocalCampusRootHandlesSystemBars
 import com.campushub.core.designsystem.CampusAppBackground
 import com.campushub.core.designsystem.CampusMotion
+import com.campushub.core.designsystem.CampusSharedElementHost
+import com.campushub.core.designsystem.CampusSharedKeys
 import com.campushub.core.designsystem.CampusVisualStyle
 import com.campushub.core.designsystem.LocalCampusStyle
 import com.campushub.core.designsystem.DockContentFrame
@@ -170,6 +174,7 @@ private fun topLevelDirection(initialRoute: String?, targetRoute: String?): Int 
     return if (to > from) 1 else -1
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun CampusHubRoot(chaoxing: ChaoxingController) {
     val application = LocalContext.current.applicationContext as CampusHubApplication
@@ -274,30 +279,36 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                 LocalCampusRootHandlesSystemBars provides !showBottomBar,
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = "today",
+                    SharedTransitionLayout(
                         modifier = if (showBottomBar) {
                             Modifier.fillMaxSize()
                         } else {
                             Modifier.fillMaxSize().padding(innerPadding)
                         },
-                        // 主 tab 之间按顺序做方向性水平平移；宽屏才叠加缩放/透明度。
-                        // 二级页仍使用 Material Motion 的快速淡入淡出。
-                        enterTransition = tabAwareEnter,
-                        exitTransition = tabAwareExit,
-                        popEnterTransition = tabAwareEnter,
-                        popExitTransition = tabAwareExit,
                     ) {
+                        val sharedScope = this
+                        NavHost(
+                            navController = navController,
+                            startDestination = "today",
+                            modifier = Modifier.fillMaxSize(),
+                            // 主 tab 之间按顺序做方向性水平平移；宽屏才叠加缩放/透明度。
+                            // 二级页使用有来源的快速淡入淡出。
+                            enterTransition = tabAwareEnter,
+                            exitTransition = tabAwareExit,
+                            popEnterTransition = tabAwareEnter,
+                            popExitTransition = tabAwareExit,
+                        ) {
             composable("today") {
-                TodayScreen(
-                    timetablePresenter = timetablePresenter,
-                    services = services,
-                    onOpenService = openService,
-                    onOpenCode = { id -> navController.navigate("code/$id") { launchSingleTop = true } },
-                    onOpenTimetable = { openTab("timetable") },
-                    onOpenChaoxing = { navController.navigate("chaoxing") { launchSingleTop = true } },
-                )
+                CampusSharedElementHost(sharedScope, this) {
+                    TodayScreen(
+                        timetablePresenter = timetablePresenter,
+                        services = services,
+                        onOpenService = openService,
+                        onOpenCode = { id -> navController.navigate("code/$id") { launchSingleTop = true } },
+                        onOpenTimetable = { openTab("timetable") },
+                        onOpenChaoxing = { navController.navigate("chaoxing") { launchSingleTop = true } },
+                    )
+                }
             }
             composable("timetable") {
                 DockContentFrame {
@@ -316,31 +327,45 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                 }
             }
             composable("services") {
-                ServicesScreen(
-                    sessionStates = sessionStates,
-                    gridView = settings.servicesGridView,
-                    onToggleGridView = {
-                        timetableScope.launch { settingsStore.setServicesGridView(!settings.servicesGridView) }
-                    },
-                    onNavigate = { target ->
-                        when (target) {
-                            is ServiceTarget.App -> openService(target.id)
-                            is ServiceTarget.Route -> navController.navigate(target.route) { launchSingleTop = true }
-                            is ServiceTarget.Web -> navController.navigate(
-                                "web?url=${Uri.encode(target.url)}&title=${Uri.encode(target.title)}",
-                            )
-                            is ServiceTarget.Map -> Unit
-                        }
-                    },
-                )
+                CampusSharedElementHost(sharedScope, this) {
+                    ServicesScreen(
+                        sessionStates = sessionStates,
+                        gridView = settings.servicesGridView,
+                        onToggleGridView = {
+                            timetableScope.launch { settingsStore.setServicesGridView(!settings.servicesGridView) }
+                        },
+                        onNavigate = { target ->
+                            when (target) {
+                                is ServiceTarget.App -> openService(target.id)
+                                is ServiceTarget.Route -> navController.navigate(target.route) { launchSingleTop = true }
+                                is ServiceTarget.Web -> navController.navigate(
+                                    "web?url=${Uri.encode(target.url)}&title=${Uri.encode(target.title)}",
+                                )
+                                is ServiceTarget.Map -> Unit
+                            }
+                        },
+                    )
+                }
             }
             composable("express") {
-                ExpressScreen(onBack = { navController.popBackStack() })
+                CampusSharedElementHost(
+                    sharedScope = sharedScope,
+                    animatedScope = this,
+                    targetKey = CampusSharedKeys.route("express"),
+                ) {
+                    ExpressScreen(onBack = { navController.popBackStack() })
+                }
             }
             composable("calendar") {
-                CampusCalendarScreen(
-                    onBack = { navController.popBackStack() },
-                )
+                CampusSharedElementHost(
+                    sharedScope = sharedScope,
+                    animatedScope = this,
+                    targetKey = CampusSharedKeys.route("calendar"),
+                ) {
+                    CampusCalendarScreen(
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable(
                 route = "web?url={url}&title={title}",
@@ -434,73 +459,119 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                 AboutLegalScreen(onBack = { navController.popBackStack() })
             }
             composable("chaoxing") {
-                ChaoxingFlow(
-                    controller = chaoxing,
-                    onBack = { navController.popBackStack() },
-                )
-            }
-            composable("chaoxing/timetable") {
-                LaunchedEffect(chaoxing.account) {
-                    if (chaoxing.account != null &&
-                        chaoxing.timetable == null &&
-                        !chaoxing.timetableLoading
-                    ) {
-                        chaoxing.reloadTimetable()
-                    }
-                }
-                if (chaoxing.account != null) {
-                    ChaoxingTimetableScreen(
-                        controller = chaoxing,
-                        onBack = { navController.popBackStack() },
-                    )
-                } else {
+                CampusSharedElementHost(
+                    sharedScope = sharedScope,
+                    animatedScope = this,
+                    targetKey = CampusSharedKeys.service("chaoxing"),
+                ) {
                     ChaoxingFlow(
                         controller = chaoxing,
                         onBack = { navController.popBackStack() },
                     )
                 }
             }
+            composable("chaoxing/timetable") {
+                CampusSharedElementHost(
+                    sharedScope = sharedScope,
+                    animatedScope = this,
+                    targetKey = CampusSharedKeys.route("chaoxing/timetable"),
+                ) {
+                    LaunchedEffect(chaoxing.account) {
+                        if (chaoxing.account != null &&
+                            chaoxing.timetable == null &&
+                            !chaoxing.timetableLoading
+                        ) {
+                            chaoxing.reloadTimetable()
+                        }
+                    }
+                    if (chaoxing.account != null) {
+                        ChaoxingTimetableScreen(
+                            controller = chaoxing,
+                            onBack = { navController.popBackStack() },
+                        )
+                    } else {
+                        ChaoxingFlow(
+                            controller = chaoxing,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                }
+            }
             composable("daomeng") {
                 val client = remember {
                     GlobalContext.get().get<DaomengWebClient>()
                 }
-                DaomengFlow(
-                    client = client,
-                    onBack = { navController.popBackStack() },
-                )
+                CampusSharedElementHost(
+                    sharedScope = sharedScope,
+                    animatedScope = this,
+                    targetKey = CampusSharedKeys.service("daomeng"),
+                ) {
+                    DaomengFlow(
+                        client = client,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable("quzhi") {
                 val client = remember {
                     GlobalContext.get().get<QzxyClient>()
                 }
-                QuzhiFlow(
-                    client = client,
-                    onBack = { navController.popBackStack() },
-                )
+                CampusSharedElementHost(
+                    sharedScope = sharedScope,
+                    animatedScope = this,
+                    targetKey = CampusSharedKeys.service("quzhi"),
+                ) {
+                    QuzhiFlow(
+                        client = client,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable("tmall") {
                 val client = remember {
                     GlobalContext.get().get<TmallClient>()
                 }
-                TmallFlow(
-                    client = client,
-                    onBack = { navController.popBackStack() },
-                )
+                CampusSharedElementHost(
+                    sharedScope = sharedScope,
+                    animatedScope = this,
+                    targetKey = CampusSharedKeys.service("tmall"),
+                ) {
+                    TmallFlow(
+                        client = client,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable("wanxiao") {
                 val client = remember {
                     GlobalContext.get().get<WanxiaoClient>()
                 }
-                WanxiaoFlow(
-                    client = client,
-                    onBack = { navController.popBackStack() },
-                )
+                CampusSharedElementHost(
+                    sharedScope = sharedScope,
+                    animatedScope = this,
+                    targetKey = CampusSharedKeys.service("wanxiao"),
+                ) {
+                    WanxiaoFlow(
+                        client = client,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable(
                 route = "code/{serviceId}",
                 arguments = listOf(navArgument("serviceId") { type = NavType.StringType }),
             ) { entry ->
-                CodeScreen(serviceId = entry.arguments?.getString("serviceId"), onBack = { navController.popBackStack() })
+                val serviceId = entry.arguments?.getString("serviceId")
+                CampusSharedElementHost(
+                    sharedScope = sharedScope,
+                    animatedScope = this,
+                    targetKey = CampusSharedKeys.route("code/${serviceId.orEmpty()}"),
+                ) {
+                    CodeScreen(
+                        serviceId = serviceId,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable(
                 route = "service/{serviceId}",
@@ -518,6 +589,7 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                     MissingService(onBack = { navController.popBackStack() })
                 }
             }
+                        }
                     }
                     if (showBottomBar) {
                         if (wideLayout) {

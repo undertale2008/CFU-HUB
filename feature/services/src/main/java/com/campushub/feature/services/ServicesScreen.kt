@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.campushub.core.designsystem.CampusGroupCard
 import com.campushub.core.designsystem.CampusListItem
 import com.campushub.core.designsystem.CampusPageScaffold
+import com.campushub.core.designsystem.CampusSharedKeys
 import com.campushub.core.designsystem.CampusSpacing
 import com.campushub.core.designsystem.CampusVisualStyle
 import com.campushub.core.designsystem.EmptyState
@@ -61,6 +62,7 @@ import com.campushub.core.designsystem.Hairline
 import com.campushub.core.designsystem.LocalCampusStyle
 import com.campushub.core.designsystem.LocalDockInsets
 import com.campushub.core.designsystem.StateTone
+import com.campushub.core.designsystem.campusSharedBounds
 import com.campushub.service.contract.SessionState
 
 /** 服务页选项的跳转目标 */
@@ -250,6 +252,12 @@ private val SERVICE_SECTIONS = listOf(
     ),
 )
 
+private fun ServiceOption.sharedKey(): String? = when (val target = target) {
+    is ServiceTarget.App -> CampusSharedKeys.service(target.id)
+    is ServiceTarget.Route -> CampusSharedKeys.route(target.route)
+    is ServiceTarget.Web, is ServiceTarget.Map -> null
+}
+
 private fun sessionLabel(state: SessionState): String = when (state) {
     SessionState.ACTIVE -> "已登录"
     SessionState.LOGIN_REQUIRED -> "待登录"
@@ -412,7 +420,9 @@ fun ServicesScreen(
                                                 option = option,
                                                 statusText = statusText,
                                                 statusTone = tone,
-                                                modifier = Modifier.weight(1f),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .campusSharedBounds(option.sharedKey()),
                                                 onClick = { openOption(option) },
                                             )
                                         }
@@ -432,6 +442,7 @@ fun ServicesScreen(
                                     val tone = if (state != null) sessionTone(state) else StateTone.NEUTRAL
                                     CampusListItem(
                                         title = option.title,
+                                        modifier = Modifier.campusSharedBounds(option.sharedKey()),
                                         subtitle = option.subtitle,
                                         glyph = option.glyph,
                                         accentArgb = option.accentArgb,
