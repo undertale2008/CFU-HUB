@@ -1,7 +1,7 @@
 # CFU-HUB 动画与流畅度改造方案
 
 > 调研日期：2027-01-01
-> 状态：调研结论与实施方案；2027-01-02 起分批实施，见 §10。
+> 状态：调研结论与实施方案；2027-01-02 已完成构建与单测，真机效果待用户验证，见 §10。
 > 配套文档：`docs/engineering/research-first.md`（研究先行/不重复造轮子的流程与清单）
 > 现有设计约束：`docs/design/redesign.md`（尤其 §4“不照搬”）
 > 说明：Compose 版本以 `gradle/libs.versions.toml` 和 Gradle 实际解析为准。本文给出的目标版本是“能同时使用 SharedTransitionLayout、LocalOverscrollFactory、MotionScheme 的最小组合”，不是强制直接跳到 NeriPlayer 的 2026.12 版本组合。
@@ -453,6 +453,9 @@
 
 ### 10.3 验证与待验证
 
-- 已通过：各阶段 `:app:compileDebugKotlin`；升级 BOM 后的 `:app:assembleDebug`；R8/资源裁剪的上一版 release 构建成功。
-- 最终完整 release + R8 + baseline profile 构建、lint/单测、真机交互（tab 方向、快速连点、共享元素返回、过度滚动回弹、学习通课程进出）仍需在收尾时完成并记录。
+- 已通过：各阶段 `:app:compileDebugKotlin`；升级 BOM 后的 `:app:assembleDebug`。
+- 最终构建：`assembleRelease`（R8 + 资源裁剪 + baseline profile）成功，耗时 19m12s；APK 约 3.9MB；最终 baseline profile 仍包含 3664 条应用自身方法。
+- 测试：`testDebugUnitTest` 13 个结果文件、96 个测试，0 失败、0 错误；`:app:lintDebug` 通过。
+- 已知警告：R8 对 `androidx.compose.animation.SkipToLookaheadElement` 提示一条 “does not type check and will be assumed to be unreachable”；共享过渡相关类仍在最终 DEX 中，真机效果需确认。
+- 真机交互（tab 方向、快速连点、共享元素返回、过度滚动回弹、学习通课程进出）在当前无 adb 的环境无法自动执行，交付 APK 由用户安装验证。
 - 测试时关闭测试模式；性能对比使用 release、同一设备、同一路径。
