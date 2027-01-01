@@ -4,9 +4,15 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.activity.compose.LocalActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -15,11 +21,13 @@ import com.campushub.core.designsystem.LocalDockInsets
 import com.campushub.core.designsystem.DockInsets
 import com.campushub.core.designsystem.LocalCampusRootHandlesSystemBars
 import com.campushub.core.designsystem.CampusAppBackground
+import com.campushub.core.designsystem.CampusMotion
 import com.campushub.core.designsystem.CampusVisualStyle
 import com.campushub.core.designsystem.LocalCampusStyle
 import com.campushub.core.designsystem.DockContentFrame
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
@@ -74,6 +82,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -150,6 +159,17 @@ private val topLevelDestinations = listOf(
     TopLevelDestination("me", "我的", Icons.Filled.Person),
 )
 
+private fun topLevelIndex(route: String?): Int =
+    topLevelDestinations.indexOfFirst { it.route == route }
+
+/** 只有两个端点都是主 tab 时才返回方向：1 表示向右，-1 表示向左，0 表示不做 tab 滑动。 */
+private fun topLevelDirection(initialRoute: String?, targetRoute: String?): Int {
+    val from = topLevelIndex(initialRoute)
+    val to = topLevelIndex(targetRoute)
+    if (from < 0 || to < 0 || from == to) return 0
+    return if (to > from) 1 else -1
+}
+
 @Composable
 fun CampusHubRoot(chaoxing: ChaoxingController) {
     val application = LocalContext.current.applicationContext as CampusHubApplication
@@ -163,6 +183,55 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
     val timetablePresenter = remember(chaoxing, chaoxing.account) { ChaoxingTimetablePresenter(chaoxing) }
     val settingsStore = remember { GlobalContext.get().get<SettingsStore>() }
     val settings by settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val useWideTabMotion = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val tabAwareEnter: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
+        val direction = topLevelDirection(
+            initialState.destination.route,
+            targetState.destination.route,
+        )
+        if (direction != 0) {
+            val slide = slideInHorizontally(
+                animationSpec = CampusMotion.tabSpec(),
+                initialOffsetX = { fullWidth -> fullWidth * direction },
+            )
+            if (useWideTabMotion) {
+                slide +
+                    scaleIn(
+                        initialScale = CampusMotion.WideTabScale,
+                        animationSpec = CampusMotion.tabSpec(),
+                    ) +
+                    fadeIn(animationSpec = CampusMotion.tabSpec())
+            } else {
+                slide
+            }
+        } else {
+            fadeIn(animationSpec = CampusMotion.detailEnterSpec())
+        }
+    }
+    val tabAwareExit: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
+        val direction = topLevelDirection(
+            initialState.destination.route,
+            targetState.destination.route,
+        )
+        if (direction != 0) {
+            val slide = slideOutHorizontally(
+                animationSpec = CampusMotion.tabSpec(),
+                targetOffsetX = { fullWidth -> fullWidth * -direction },
+            )
+            if (useWideTabMotion) {
+                slide +
+                    scaleOut(
+                        targetScale = CampusMotion.WideTabScale,
+                        animationSpec = CampusMotion.tabSpec(),
+                    ) +
+                    fadeOut(animationSpec = CampusMotion.tabSpec())
+            } else {
+                slide
+            }
+        } else {
+            fadeOut(animationSpec = CampusMotion.detailExitSpec())
+        }
+    }
     var sessionStates by remember { mutableStateOf<Map<String, SessionState>>(emptyMap()) }
     val reloadSessions: () -> Unit = {
         timetableScope.launch { sessionStates = loadSessionStates(services) }
@@ -213,12 +282,12 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                         } else {
                             Modifier.fillMaxSize().padding(innerPadding)
                         },
-                        // Navigation Compose 默认是 700ms 的淡入淡出；缩短到接近 H5 版的节奏，
-                        // 避免每次切换页面都感觉“等了一下”。视觉上仍保持淡入淡出。
-                        enterTransition = { fadeIn(tween(220)) },
-                        exitTransition = { fadeOut(tween(180)) },
-                        popEnterTransition = { fadeIn(tween(220)) },
-                        popExitTransition = { fadeOut(tween(180)) },
+                        // 主 tab 之间按顺序做方向性水平平移；宽屏才叠加缩放/透明度。
+                        // 二级页仍使用 Material Motion 的快速淡入淡出。
+                        enterTransition = tabAwareEnter,
+                        exitTransition = tabAwareExit,
+                        popEnterTransition = tabAwareEnter,
+                        popExitTransition = tabAwareExit,
                     ) {
             composable("today") {
                 TodayScreen(
@@ -226,13 +295,7 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                     services = services,
                     onOpenService = openService,
                     onOpenCode = { id -> navController.navigate("code/$id") { launchSingleTop = true } },
-                    onOpenTimetable = {
-                        navController.navigate("timetable") {
-                            popUpTo("today") { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    },
+                    onOpenTimetable = { openTab("timetable") },
                     onOpenChaoxing = { navController.navigate("chaoxing") { launchSingleTop = true } },
                 )
             }
