@@ -4,6 +4,9 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.activity.compose.LocalActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -205,6 +208,12 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                         } else {
                             Modifier.fillMaxSize().padding(innerPadding)
                         },
+                        // Navigation Compose 默认是 700ms 的淡入淡出；缩短到接近 H5 版的节奏，
+                        // 避免每次切换页面都感觉“等了一下”。视觉上仍保持淡入淡出。
+                        enterTransition = { fadeIn(tween(220)) },
+                        exitTransition = { fadeOut(tween(180)) },
+                        popEnterTransition = { fadeIn(tween(220)) },
+                        popExitTransition = { fadeOut(tween(180)) },
                     ) {
             composable("today") {
                 TodayScreen(
