@@ -1,6 +1,12 @@
 package com.campushub.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.LocalActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.campushub.feature.services.ExpressScreen
 import com.campushub.core.designsystem.LocalDockInsets
 import com.campushub.core.designsystem.DockInsets
@@ -142,6 +148,7 @@ private val topLevelDestinations = listOf(
 @Composable
 fun CampusHubRoot(chaoxing: ChaoxingController) {
     val application = LocalContext.current.applicationContext as CampusHubApplication
+    val hostActivity = LocalActivity.current
     val services by application.registry.services.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -300,6 +307,24 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                     onOpenWidgets = { navController.navigate("me/widgets") },
                     onOpenBackup = { navController.navigate("me/backup") },
                     onOpenAbout = { navController.navigate("me/about") },
+                    testModeEnabled = settings.testMode,
+                    onTestModeChange = { enabled ->
+                        if (enabled &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            hostActivity != null &&
+                            ContextCompat.checkSelfPermission(
+                                hostActivity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            ActivityCompat.requestPermissions(
+                                hostActivity,
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                1001,
+                            )
+                        }
+                        timetableScope.launch { settingsStore.setTestMode(enabled) }
+                    },
                 )
             }
             composable("me/appearance") {

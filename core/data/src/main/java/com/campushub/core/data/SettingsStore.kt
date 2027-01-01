@@ -23,6 +23,7 @@ data class AppSettings(
     val servicesGridView: Boolean = true,
     val courseBackgroundPath: String? = null,
     val courseShowWeekend: Boolean = true,
+    val testMode: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_THEME_COLOR_ARGB = 0xFF66CCFFL
@@ -51,6 +52,7 @@ class SettingsStore(private val context: Context) {
             servicesGridView = prefs[KEY_SERVICES_GRID_VIEW] ?: true,
             courseBackgroundPath = prefs[KEY_COURSE_BG],
             courseShowWeekend = prefs[KEY_COURSE_WEEKEND] ?: true,
+            testMode = prefs[KEY_TEST_MODE] ?: false,
         )
     }
 
@@ -84,6 +86,10 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[KEY_COURSE_WEEKEND] = enabled }
     }
 
+    suspend fun setTestMode(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_TEST_MODE] = enabled }
+    }
+
     private companion object {
         val KEY_THEME_COLOR = longPreferencesKey("theme_color_argb")
         val KEY_DARK_MODE = stringPreferencesKey("dark_mode")
@@ -92,5 +98,6 @@ class SettingsStore(private val context: Context) {
         val KEY_SERVICES_GRID_VIEW = booleanPreferencesKey("services_grid_view")
         val KEY_COURSE_BG = stringPreferencesKey("course_background_path")
         val KEY_COURSE_WEEKEND = booleanPreferencesKey("course_show_weekend")
+        val KEY_TEST_MODE = booleanPreferencesKey("test_mode")
     }
 }

@@ -1,6 +1,8 @@
 package com.campushub.feature.me
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,13 +13,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.campushub.core.common.AppInfo
+import com.campushub.core.data.TestModeLogs
 import com.campushub.core.designsystem.CampusCard
 import com.campushub.core.designsystem.CampusGroupCard
 import com.campushub.core.designsystem.CampusListItem
@@ -32,6 +43,10 @@ import com.campushub.core.designsystem.StateTag
 import com.campushub.core.designsystem.StateTone
 import com.campushub.service.contract.CampusService
 import com.campushub.service.contract.SessionState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun stateLabel(state: SessionState): String = when (state) {
     SessionState.ACTIVE -> "已登录"
@@ -71,8 +86,35 @@ fun MeScreen(
     onOpenWidgets: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenAbout: () -> Unit,
+    testModeEnabled: Boolean = false,
+    onTestModeChange: (Boolean) -> Unit = {},
 ) {
     val chaoxingState = sessionStates["chaoxing"] ?: SessionState.NOT_CONFIGURED
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var logBytes by remember { mutableStateOf(0L) }
+    var exporting by remember { mutableStateOf(false) }
+    val logPath = remember(context) { TestModeLogs.currentFile(context).absolutePath }
+    LaunchedEffect(testModeEnabled) {
+        while (true) {
+            logBytes = withContext(Dispatchers.IO) { TestModeLogs.totalBytes(context) }
+            delay(2000L)
+        }
+    }
+    val exportLogs: () -> Unit = {
+        if (!exporting) {
+            exporting = true
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { TestModeLogs.export(context) }
+                exporting = false
+                val message = result.fold(
+                    onSuccess = { "日志已导出：$it" },
+                    onFailure = { "导出失败：${it.message ?: "未知错误"}" },
+                )
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     // 常用优先，未接入的占位服务放最后
     val otherServiceOrder = listOf("wanxiao", "quzhi", "tmall", "daomeng", "pangguai")
     val otherServices = services
@@ -143,6 +185,45 @@ fun MeScreen(
             }
             item(key = "menu") {
                 CampusGroupCard(modifier = Modifier.padding(horizontal = CampusSpacing.page)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = CampusSpacing.rowVertical),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlyphBadge(glyph = "测", accentArgb = 0xFFE0A030, size = 40.dp, fontSize = 16)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "测试模式",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (testModeEnabled) {
+                                    "正在持续记录运行日志，关闭后停止"
+                                } else {
+                                    "持续记录运行日志（含协议与崩溃），默认关闭"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = testModeEnabled, onCheckedChange = onTestModeChange)
+                    }
+                    Hairline()
+                    CampusListItem(
+                        title = "导出日志",
+                        subtitle = if (logBytes > 0L) {
+                            "当前 ${TestModeLogs.formatSize(logBytes)} · 导出到 Download/CFU-HUB-logs"
+                        } else {
+                            "暂无日志，开启测试模式后生成"
+                        },
+                        glyph = "导",
+                        accentArgb = 0xFF4FA3C4,
+                        trailingText = if (exporting) "导出中" else "›",
+                        trailingTone = StateTone.NEUTRAL,
+                        onClick = if (logBytes > 0L && !exporting) exportLogs else null,
+                    )
+                    Hairline()
                     CampusListItem(
                         title = "外观",
                         subtitle = "主题色 · 深浅 · 界面风格",
@@ -183,6 +264,18 @@ fun MeScreen(
                         onClick = onOpenAbout,
                     )
                 }
+            }
+            item(key = "test-mode-info") {
+                Column(modifier = Modifier.padding(horizontal = CampusSpacing.page)) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "日志位置：$logPath\n" +
+                            "当前大小：${TestModeLogs.formatSize(logBytes)}（最多保留 4 个文件，每个 512 KB）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FooterNote("测试模式日志仅保存在本机，可能包含账号、Cookie、学号、设备号等敏感信息；导出或分享前请自行检查，应用不会自动上传。")
             }
             item(key = "footer") {
                 Spacer(modifier = Modifier.height(6.dp))
