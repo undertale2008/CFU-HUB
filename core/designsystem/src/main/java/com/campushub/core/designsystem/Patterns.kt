@@ -88,7 +88,10 @@ fun CampusPageScaffold(
                 .fillMaxHeight()
                 .widthIn(max = 920.dp)
                 .fillMaxWidth()
-                .statusBarsPadding(),
+                .then(
+                    if (LocalCampusRootHandlesSystemBars.current) Modifier
+                    else Modifier.statusBarsPadding(),
+                ),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = if (onBack != null) 4.dp else 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),

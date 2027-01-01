@@ -76,6 +76,7 @@ import com.campushub.core.designsystem.EmptyState
 import com.campushub.core.designsystem.FooterNote
 import com.campushub.core.designsystem.LoadingState
 import com.campushub.core.designsystem.LocalCampusStyle
+import com.campushub.core.designsystem.LocalCampusRootHandlesSystemBars
 import com.campushub.core.designsystem.SectionHeader
 import com.campushub.core.designsystem.StateTone
 import kotlinx.coroutines.Dispatchers
@@ -313,7 +314,10 @@ private fun CampusMapDialog(onDismiss: () -> Unit) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .then(
+                        if (LocalCampusRootHandlesSystemBars.current) Modifier
+                        else Modifier.statusBarsPadding(),
+                    )
                     .padding(start = 20.dp, end = 8.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -330,7 +334,10 @@ private fun CampusMapDialog(onDismiss: () -> Unit) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
+                    .then(
+                        if (LocalCampusRootHandlesSystemBars.current) Modifier
+                        else Modifier.navigationBarsPadding(),
+                    )
                     .padding(bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -715,4 +722,3 @@ private fun OfficialCalendarWebView(
         },
     )
 }
-

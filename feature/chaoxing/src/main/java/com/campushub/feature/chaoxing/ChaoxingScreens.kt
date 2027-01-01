@@ -111,7 +111,7 @@ fun ChaoxingFlow(controller: ChaoxingController, onBack: () -> Unit) {
         }
         ChaoxingStage.Timetable -> {
             BackHandler { controller.back() }
-            TimetableScreen(controller = controller)
+            TimetableScreen(controller = controller, onBack = { controller.back() })
         }
         ChaoxingStage.EveningCheck -> {
             BackHandler { controller.back() }
@@ -1311,8 +1311,15 @@ private fun readPendingFile(context: Context, uri: Uri): PendingWorkFile? {
     return PendingWorkFile(bytes = bytes, name = name, mime = mime)
 }
 
+/** 独立的教务课表页：从服务页进入时返回调用方，而不是回到学习通首页。 */
 @Composable
-private fun TimetableScreen(controller: ChaoxingController) {
+fun ChaoxingTimetableScreen(controller: ChaoxingController, onBack: () -> Unit) {
+    BackHandler { onBack() }
+    TimetableScreen(controller = controller, onBack = onBack)
+}
+
+@Composable
+private fun TimetableScreen(controller: ChaoxingController, onBack: () -> Unit) {
     val table = controller.timetable
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1325,7 +1332,7 @@ private fun TimetableScreen(controller: ChaoxingController) {
                     "${tt.semester} 学期 · 第 ${tt.week} 周" + (if (tt.week == tt.currentWeek) "（本周）" else "") +
                         if (tt.weekRange.isNotBlank()) " · ${tt.weekRange}" else ""
                 } ?: "赤峰大学教务（强智）",
-                onBack = { controller.back() },
+                onBack = onBack,
             )
         }
         item {

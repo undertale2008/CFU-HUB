@@ -28,6 +28,12 @@ data class DockInsets(
 val LocalDockInsets = compositionLocalOf { DockInsets() }
 
 /**
+ * 根导航在隐藏 dock 的二级页面里已经应用了系统栏内边距；
+ * 页面自身不要再重复应用，避免进入二级页面时内容整体下移/底部按钮重复避让。
+ */
+val LocalCampusRootHandlesSystemBars = compositionLocalOf { false }
+
+/**
  * 顶层页面容器：平板宽屏时避开左侧 dock，并把内容限制在可读宽度内居中。
  * 手机竖屏下与直接放置内容一致。
  */

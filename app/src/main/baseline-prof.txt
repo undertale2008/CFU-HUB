@@ -1,0 +1,2 @@
+# 为应用自身的 Compose/业务代码提供基线规则，避免首次进入页面时临时 JIT。
+HSPLcom/campushub/**->**(**)**

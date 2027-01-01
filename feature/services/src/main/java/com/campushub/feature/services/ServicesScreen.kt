@@ -121,7 +121,7 @@ private val SERVICE_SECTIONS = listOf(
                 glyph = "表",
                 accentArgb = 0xFF3A86FF,
                 provider = "学习通",
-                target = ServiceTarget.Route("timetable"),
+                target = ServiceTarget.Route("chaoxing/timetable"),
                 stateKey = "chaoxing",
             ),
             ServiceOption(

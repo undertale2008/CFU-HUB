@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.campushub.core.designsystem.LocalCampusRootHandlesSystemBars
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -201,7 +202,10 @@ fun QrScannerScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .statusBarsPadding()
+                    .then(
+                        if (LocalCampusRootHandlesSystemBars.current) Modifier
+                        else Modifier.statusBarsPadding(),
+                    )
                     .padding(top = 28.dp, start = 24.dp, end = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -233,7 +237,10 @@ fun QrScannerScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
+                    .then(
+                        if (LocalCampusRootHandlesSystemBars.current) Modifier
+                        else Modifier.navigationBarsPadding(),
+                    )
                     .padding(bottom = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

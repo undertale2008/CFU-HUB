@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import com.campushub.feature.services.ExpressScreen
 import com.campushub.core.designsystem.LocalDockInsets
 import com.campushub.core.designsystem.DockInsets
+import com.campushub.core.designsystem.LocalCampusRootHandlesSystemBars
 import com.campushub.core.designsystem.CampusAppBackground
 import com.campushub.core.designsystem.CampusVisualStyle
 import com.campushub.core.designsystem.LocalCampusStyle
@@ -79,6 +80,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.campushub.feature.chaoxing.ChaoxingFlow
+import com.campushub.feature.chaoxing.ChaoxingTimetableScreen
 import com.campushub.feature.chaoxing.ChaoxingTimetablePresenter
 import com.campushub.feature.chaoxing.ChaoxingTimetableTab
 import com.campushub.feature.today.TodayScreen
@@ -198,7 +200,10 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
         Scaffold(
             containerColor = Color.Transparent,
         ) { innerPadding ->
-            CompositionLocalProvider(LocalDockInsets provides dockInsets) {
+            CompositionLocalProvider(
+                LocalDockInsets provides dockInsets,
+                LocalCampusRootHandlesSystemBars provides !showBottomBar,
+            ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     NavHost(
                         navController = navController,
@@ -257,13 +262,7 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                     onNavigate = { target ->
                         when (target) {
                             is ServiceTarget.App -> openService(target.id)
-                            is ServiceTarget.Route -> {
-                                if (target.route == "timetable") {
-                                    openTab("timetable")
-                                } else {
-                                    navController.navigate(target.route) { launchSingleTop = true }
-                                }
-                            }
+                            is ServiceTarget.Route -> navController.navigate(target.route) { launchSingleTop = true }
                             is ServiceTarget.Web -> navController.navigate(
                                 "web?url=${Uri.encode(target.url)}&title=${Uri.encode(target.title)}",
                             )
@@ -376,6 +375,27 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                     controller = chaoxing,
                     onBack = { navController.popBackStack() },
                 )
+            }
+            composable("chaoxing/timetable") {
+                LaunchedEffect(chaoxing.account) {
+                    if (chaoxing.account != null &&
+                        chaoxing.timetable == null &&
+                        !chaoxing.timetableLoading
+                    ) {
+                        chaoxing.reloadTimetable()
+                    }
+                }
+                if (chaoxing.account != null) {
+                    ChaoxingTimetableScreen(
+                        controller = chaoxing,
+                        onBack = { navController.popBackStack() },
+                    )
+                } else {
+                    ChaoxingFlow(
+                        controller = chaoxing,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
             }
             composable("daomeng") {
                 val client = remember {
