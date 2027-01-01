@@ -236,7 +236,7 @@ private fun QuzhiHomeScreen(controller: QuzhiController, onBack: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
-                        onClick = { controller.loadUseCode() },
+                        onClick = { controller.loadUseCode(force = true) },
                         enabled = !controller.useCodeLoading,
                     ) { Text(if (controller.useCodeLoading) "加载中…" else "刷新") }
                 }
@@ -366,7 +366,7 @@ private fun QuzhiHomeScreen(controller: QuzhiController, onBack: () -> Unit) {
                             )
                         }
                     }
-                    TextButton(onClick = { controller.refreshWallet() }, enabled = !controller.walletLoading) {
+                    TextButton(onClick = { controller.refreshWallet(force = true) }, enabled = !controller.walletLoading) {
                         Text(if (controller.walletLoading) "刷新中…" else "刷新")
                     }
                     TextButton(onClick = { controller.logout() }) { Text("退出") }
@@ -556,7 +556,7 @@ private fun QuzhiHomeScreen(controller: QuzhiController, onBack: () -> Unit) {
             SectionHeader(
                 title = "本月账单",
                 actionText = if (controller.billsLoading) "加载中…" else "刷新",
-                onAction = { controller.loadBills() },
+                onAction = { controller.loadBills(force = true) },
             )
         }
         when {

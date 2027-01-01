@@ -205,11 +205,11 @@ class QuzhiController(
         }
     }
 
-    fun refreshWallet() {
+    fun refreshWallet(force: Boolean = false) {
         if (walletLoading) return
         walletLoading = true
         scope.launch {
-            when (val result = client.wallet()) {
+            when (val result = client.wallet(force)) {
                 is CampusResult.Success -> wallet = result.data
                 is CampusResult.Failure -> if (result.message.contains("登录已失效")) logout()
             }
@@ -220,12 +220,12 @@ class QuzhiController(
     // ---- 洗澡使用码 ----
 
     /** 查看当前使用码（只读，不改码）；页面进入与刷新时调用 */
-    fun loadUseCode() {
+    fun loadUseCode(force: Boolean = false) {
         if (useCodeLoading) return
         useCodeLoading = true
         useCodeError = null
         scope.launch {
-            when (val result = client.useCode()) {
+            when (val result = client.useCode(force)) {
                 is CampusResult.Success -> {
                     useCode = result.data
                     useCodeError = null
@@ -563,13 +563,13 @@ class QuzhiController(
         }
     }
 
-    fun loadBills() {
+    fun loadBills(force: Boolean = false) {
         if (billsLoading) return
         billsLoading = true
         billsError = null
         val month = SimpleDateFormat("yyyy-MM", Locale.CHINA).format(Date())
         scope.launch {
-            when (val result = client.billList(month)) {
+            when (val result = client.billList(month, force)) {
                 is CampusResult.Success -> bills = result.data
                 is CampusResult.Failure -> billsError = result.message
             }

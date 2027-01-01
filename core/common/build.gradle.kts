@@ -20,4 +20,5 @@ kotlin {
 dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.koin.core)
+    testImplementation(libs.junit)
 }

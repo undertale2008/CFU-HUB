@@ -131,6 +131,14 @@ fun TodayScreen(
     CampusPageScaffold(
         title = "${today.monthValue}月${today.dayOfMonth}日 · ${weekdayCn(todayWeekday)}",
         subtitle = subtitle,
+        actions = {
+            TextButton(
+                onClick = { presenter.refresh(force = true) },
+                enabled = !presenter.loading,
+            ) {
+                Text(if (presenter.loading) "刷新中…" else "刷新")
+            }
+        },
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
@@ -220,7 +228,7 @@ fun TodayScreen(
                 item {
                     ErrorState(
                         message = message,
-                        onRetry = { presenter.refresh() },
+                        onRetry = { presenter.refresh(force = true) },
                     )
                 }
             }

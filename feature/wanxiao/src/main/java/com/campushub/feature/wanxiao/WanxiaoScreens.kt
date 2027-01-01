@@ -232,7 +232,7 @@ private fun WanxiaoHomeScreen(controller: WanxiaoController, onBack: () -> Unit)
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    OutlinedButton(onClick = { controller.refreshAll() }) { Text("刷新") }
+                    OutlinedButton(onClick = { controller.refreshAll(force = true) }) { Text("刷新") }
                 }
                 controller.cardError?.let { err ->
                     Spacer(modifier = Modifier.height(6.dp))
@@ -327,7 +327,7 @@ private fun WanxiaoHomeScreen(controller: WanxiaoController, onBack: () -> Unit)
             SectionHeader(
                 title = "消费流水 · 近 60 天",
                 actionText = if (controller.tradesLoading) "加载中…" else "刷新",
-                onAction = { controller.loadTrades() },
+                onAction = { controller.loadTrades(force = true) },
             )
         }
         when {

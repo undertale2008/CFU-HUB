@@ -156,17 +156,17 @@ class WanxiaoController(
         }
     }
 
-    fun refreshAll() {
-        refreshCard()
-        loadTrades()
+    fun refreshAll(force: Boolean = false) {
+        refreshCard(force)
+        loadTrades(force)
     }
 
-    fun refreshCard() {
+    fun refreshCard(force: Boolean = false) {
         if (cardLoading) return
         cardLoading = true
         cardError = null
         scope.launch {
-            when (val r = client.cardInfo()) {
+            when (val r = client.cardInfo(force)) {
                 is CampusResult.Success -> card = r.data
                 is CampusResult.Failure -> cardError = r.message
             }
@@ -174,7 +174,7 @@ class WanxiaoController(
         }
     }
 
-    fun loadTrades() {
+    fun loadTrades(force: Boolean = false) {
         if (tradesLoading) return
         tradesLoading = true
         tradesError = null
@@ -182,7 +182,7 @@ class WanxiaoController(
             val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
             val end = Calendar.getInstance()
             val start = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -60) }
-            when (val r = client.trades(fmt.format(start.time), fmt.format(end.time))) {
+            when (val r = client.trades(fmt.format(start.time), fmt.format(end.time), force)) {
                 is CampusResult.Success -> trades = r.data
                 is CampusResult.Failure -> tradesError = r.message
             }

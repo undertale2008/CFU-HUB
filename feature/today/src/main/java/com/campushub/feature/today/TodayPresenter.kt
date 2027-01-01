@@ -11,6 +11,8 @@ import com.campushub.service.quzhi.protocol.QzxyUseCode
 import com.campushub.service.tmall.protocol.TmallClient
 import com.campushub.service.wanxiao.protocol.WanxiaoClient
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -67,16 +69,20 @@ class TodayPresenter(
     var tmallError by mutableStateOf<String?>(null)
         private set
 
-    fun refresh() {
+    fun refresh(force: Boolean = false) {
         if (loading) return
         loading = true
         error = null
         scope.launch {
             try {
-                loadFavorites()
-                loadWanxiao()
-                loadQuzhi()
-                loadTmall()
+                val favoritesError = loadFavorites()
+                val results = coroutineScope {
+                    val wanxiaoJob = async { loadWanxiao(force) }
+                    val quzhiJob = async { loadQuzhi(force) }
+                    val tmallJob = async { loadTmall() }
+                    Triple(wanxiaoJob.await(), quzhiJob.await(), tmallJob.await())
+                }
+                error = favoritesError ?: results.first ?: results.second ?: results.third
             } catch (e: Exception) {
                 error = "刷新失败：${e.message ?: e::class.java.simpleName}"
             } finally {
@@ -94,60 +100,61 @@ class TodayPresenter(
         }
     }
 
-    private suspend fun loadFavorites() {
-        runCatching { settings.settings.first() }
+    private suspend fun loadFavorites(): String? {
+        val failure = runCatching { settings.settings.first() }
             .onSuccess { favoriteServices = it.favoriteServices }
-            .onFailure { error = "读取本机设置失败：${it.message ?: it::class.java.simpleName}" }
+            .exceptionOrNull()
+        return failure?.let { "读取本机设置失败：${it.message ?: it::class.java.simpleName}" }
     }
 
-    private suspend fun loadWanxiao() {
+    private suspend fun loadWanxiao(force: Boolean): String? {
         wanxiaoError = null
         val session = runCatching { wanxiao.restore() }.getOrNull()
         wanxiaoLoggedIn = session != null
         if (session == null) {
             wanxiaoBalance = null
-            return
+            return null
         }
-        when (val result = wanxiao.cardInfo()) {
-            is CampusResult.Success -> wanxiaoBalance = result.data.balance
+        return when (val result = wanxiao.cardInfo(force)) {
+            is CampusResult.Success -> {
+                wanxiaoBalance = result.data.balance
+                null
+            }
             is CampusResult.Failure -> {
                 wanxiaoBalance = null
                 wanxiaoError = result.message
-                if (error == null) error = result.message
+                result.message
             }
         }
     }
 
-    private suspend fun loadQuzhi() {
+    private suspend fun loadQuzhi(force: Boolean): String? {
         quzhiError = null
         val session = runCatching { quzhi.restore() }.getOrNull()
         quzhiLoggedIn = session != null
         if (session == null) {
             useCode = null
             quzhiBalance = null
-            return
+            return null
         }
-        when (val result = quzhi.useCode()) {
+        when (val result = quzhi.useCode(force)) {
             is CampusResult.Success -> useCode = result.data
             is CampusResult.Failure -> {
                 useCode = null
                 quzhiError = result.message
-                if (error == null) error = result.message
             }
         }
-        when (val result = quzhi.wallet()) {
+        when (val result = quzhi.wallet(force)) {
             is CampusResult.Success -> quzhiBalance = result.data.money
             is CampusResult.Failure -> {
                 quzhiBalance = null
-                if (quzhiError == null) {
-                    quzhiError = result.message
-                    if (error == null) error = result.message
-                }
+                if (quzhiError == null) quzhiError = result.message
             }
         }
+        return quzhiError
     }
 
-    private suspend fun loadTmall() {
+    private suspend fun loadTmall(): String? {
         tmallError = null
         val session = runCatching { tmall.restore() }.getOrNull()
         tmallLoggedIn = session != null
@@ -156,7 +163,7 @@ class TodayPresenter(
             .onFailure {
                 devicesCount = 0
                 tmallError = it.message ?: it::class.java.simpleName
-                if (error == null) error = tmallError
             }
+        return tmallError
     }
 }

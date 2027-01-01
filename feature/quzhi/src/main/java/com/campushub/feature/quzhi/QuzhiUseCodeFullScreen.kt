@@ -66,7 +66,7 @@ fun QuzhiUseCodeFullScreen(client: QzxyClient, onBack: () -> Unit) {
 
     LaunchedEffect(reloadKey) {
         loading = true
-        when (val result = client.useCode()) {
+        when (val result = client.useCode(force = true)) {
             is CampusResult.Success -> {
                 useCode = result.data
                 error = null

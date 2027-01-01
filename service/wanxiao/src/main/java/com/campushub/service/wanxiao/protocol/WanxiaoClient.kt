@@ -1,6 +1,7 @@
 package com.campushub.service.wanxiao.protocol
 
 import com.campushub.core.common.CampusResult
+import com.campushub.core.common.TtlCache
 import com.campushub.core.data.CredentialStore
 import com.campushub.core.network.CampusHttp
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,10 @@ class WanxiaoClient(
     @Volatile
     private var pending: Pending? = null
 
+    // 只读数据的进程内 TTL 缓存；成功结果才会写入，登录/退出时清空。
+    private val cardCache = TtlCache<Unit, WanxiaoCardInfo>()
+    private val tradesCache = TtlCache<String, List<WanxiaoTrade>>()
+
     suspend fun restore(): WanxiaoSession? {
         val token = credentials.get(SERVICE, KEY_TOKEN) ?: return null
         val saved = WanxiaoSession(
@@ -77,6 +82,7 @@ class WanxiaoClient(
         session = null
         pending = null
         cachedCapecKey = null
+        clearReadCaches()
         credentials.clear(SERVICE)
     }
 
@@ -178,49 +184,69 @@ class WanxiaoClient(
         }.getOrElse { CampusResult.Failure("登录失败：${it.message ?: it::class.java.simpleName}", it) }
     }
 
-    /** 校园卡资料与余额：WX_BASE_INFO（姓名/学号/学校） + XYK_BASE_INFO（mainFare 余额等） */
-    suspend fun cardInfo(): CampusResult<WanxiaoCardInfo> = authed { current ->
-        val profileBody = ykt(current.token, "WX_BASE_INFO", "{}")
-        val cardBody = ykt(current.token, "XYK_BASE_INFO", "{}")
-        val profile = profileBody?.let { flatten(it) }.orEmpty()
-        val card = cardBody?.let { flatten(it) }.orEmpty()
-        val merged = profile + card
-        val text = (cardBody ?: profileBody)?.toString().orEmpty()
-        val name = pickText(merged, "name", "username", "custname", "userName", "realName")
-        val studentNo = pickText(merged, "stuNo", "authStuNo", "outid", "studentno", "studentNo", "account", "userNo", "custCode")
-        val cardNo = pickText(merged, "cardNo", "cardno", "ecardNo", "cardNum", "ecardno", "cardCode", "custCardNo", "customerid", "cardId")
-        val balance = pickNumber(
-            merged,
-            listOf("mainFare", "balance", "cardbalance", "card_balance", "ye", "money", "remainmoney", "accountmoney", "surplus", "fare"),
-        ) ?: findBalanceInRaw(text)
-        if (balance == null && name.isBlank() && studentNo.isBlank() && cardNo.isBlank()) {
-            return@authed CampusResult.Failure("校园卡信息解析失败：${text.take(120)}")
+    /**
+     * 校园卡资料与余额：WX_BASE_INFO（姓名/学号/学校） + XYK_BASE_INFO（mainFare 余额等）。
+     * 成功结果缓存 [CARD_TTL_MS]；force=true 时跳过缓存强制拉取。
+     */
+    suspend fun cardInfo(force: Boolean = false): CampusResult<WanxiaoCardInfo> {
+        if (!force) cardCache.get(Unit)?.let { return CampusResult.Success(it) }
+        return authed { current ->
+            val profileBody = ykt(current.token, "WX_BASE_INFO", "{}")
+            val cardBody = ykt(current.token, "XYK_BASE_INFO", "{}")
+            val profile = profileBody?.let { flatten(it) }.orEmpty()
+            val card = cardBody?.let { flatten(it) }.orEmpty()
+            val merged = profile + card
+            val text = (cardBody ?: profileBody)?.toString().orEmpty()
+            val name = pickText(merged, "name", "username", "custname", "userName", "realName")
+            val studentNo = pickText(merged, "stuNo", "authStuNo", "outid", "studentno", "studentNo", "account", "userNo", "custCode")
+            val cardNo = pickText(merged, "cardNo", "cardno", "ecardNo", "cardNum", "ecardno", "cardCode", "custCardNo", "customerid", "cardId")
+            val balance = pickNumber(
+                merged,
+                listOf("mainFare", "balance", "cardbalance", "card_balance", "ye", "money", "remainmoney", "accountmoney", "surplus", "fare"),
+            ) ?: findBalanceInRaw(text)
+            if (balance == null && name.isBlank() && studentNo.isBlank() && cardNo.isBlank()) {
+                return@authed CampusResult.Failure("校园卡信息解析失败：${text.take(120)}")
+            }
+            CampusResult.Success(WanxiaoCardInfo(name = name, studentNo = studentNo, cardNo = cardNo, balance = balance))
+        }.also { result ->
+            if (result is CampusResult.Success) cardCache.put(Unit, result.data, CARD_TTL_MS)
         }
-        CampusResult.Success(WanxiaoCardInfo(name = name, studentNo = studentNo, cardNo = cardNo, balance = balance))
     }
 
-    /** 消费流水：YKT XYK_TRADE_DETAIL（实测 count 传 50 可用，过大返回“无效的参数”） */
-    suspend fun trades(beginDate: String, endDate: String): CampusResult<List<WanxiaoTrade>> = authed { current ->
-        val param = """{"beginDate":"$beginDate","endDate":"$endDate","beginIndex":0,"count":50}"""
-        val body = ykt(current.token, "XYK_TRADE_DETAIL", param)
-            ?: return@authed CampusResult.Failure("流水请求失败：接口返回异常")
-        val arr: List<JsonElement> = when (val d = body["data"]) {
-            is kotlinx.serialization.json.JsonArray -> d
-            is JsonObject -> (d["data"] as? kotlinx.serialization.json.JsonArray)?.toList()
-                ?: (d["list"] as? kotlinx.serialization.json.JsonArray)?.toList()
-                ?: emptyList()
-            else -> emptyList()
+    /**
+     * 消费流水：YKT XYK_TRADE_DETAIL（实测 count 传 50 可用，过大返回“无效的参数”）。
+     * 成功结果按日期范围缓存 [TRADES_TTL_MS]；force=true 时跳过缓存强制拉取。
+     */
+    suspend fun trades(beginDate: String, endDate: String, force: Boolean = false): CampusResult<List<WanxiaoTrade>> {
+        if (!force) {
+            tradesCache.get("$beginDate|$endDate")?.let { return CampusResult.Success(it) }
         }
-        val trades = arr.mapNotNull { element ->
-            val o = element as? JsonObject ?: return@mapNotNull null
-            val desc = o.str("description") ?: o.str("tradename") ?: o.str("tradeName") ?: o.str("desc") ?: "交易"
-            val amount = (o["opfare"] ?: o["amount"] ?: o["money"] ?: o["tradeMoney"] ?: o["fare"]).doubleOrZero()
-            val term = o.str("termName") ?: o.str("termname") ?: o.str("place") ?: ""
-            val time = o.str("opdt") ?: o.str("opdtm") ?: o.str("occurTime") ?: o.str("tradeTime") ?: o.str("opTime")
-                ?: o.str("transDate") ?: o.str("time") ?: o.str("datetime") ?: ""
-            WanxiaoTrade(description = desc, amount = amount, termName = term, time = time)
+        return authed { current ->
+            val param = """{"beginDate":"$beginDate","endDate":"$endDate","beginIndex":0,"count":50}"""
+            val body = ykt(current.token, "XYK_TRADE_DETAIL", param)
+                ?: return@authed CampusResult.Failure("流水请求失败：接口返回异常")
+            val arr: List<JsonElement> = when (val d = body["data"]) {
+                is kotlinx.serialization.json.JsonArray -> d
+                is JsonObject -> (d["data"] as? kotlinx.serialization.json.JsonArray)?.toList()
+                    ?: (d["list"] as? kotlinx.serialization.json.JsonArray)?.toList()
+                    ?: emptyList()
+                else -> emptyList()
+            }
+            val trades = arr.mapNotNull { element ->
+                val o = element as? JsonObject ?: return@mapNotNull null
+                val desc = o.str("description") ?: o.str("tradename") ?: o.str("tradeName") ?: o.str("desc") ?: "交易"
+                val amount = (o["opfare"] ?: o["amount"] ?: o["money"] ?: o["tradeMoney"] ?: o["fare"]).doubleOrZero()
+                val term = o.str("termName") ?: o.str("termname") ?: o.str("place") ?: ""
+                val time = o.str("opdt") ?: o.str("opdtm") ?: o.str("occurTime") ?: o.str("tradeTime") ?: o.str("opTime")
+                    ?: o.str("transDate") ?: o.str("time") ?: o.str("datetime") ?: ""
+                WanxiaoTrade(description = desc, amount = amount, termName = term, time = time)
+            }
+            CampusResult.Success(trades)
+        }.also { result ->
+            if (result is CampusResult.Success) {
+                tradesCache.put("$beginDate|$endDate", result.data, TRADES_TTL_MS)
+            }
         }
-        CampusResult.Success(trades)
     }
 
     /**
@@ -335,6 +361,11 @@ class WanxiaoClient(
         }
     }
 
+    private fun clearReadCaches() {
+        cardCache.clear()
+        tradesCache.clear()
+    }
+
     private suspend fun handshake(): Pending {
         val keys = WanxiaoCrypto.generateRsaKeys()
         val payload = buildJsonObject { put("key", keys.publicSpkiB64) }.toString()
@@ -435,6 +466,7 @@ class WanxiaoClient(
         credentials.put(SERVICE, KEY_SCARDSNR, saved.scardsnr)
         credentials.put(SERVICE, KEY_ASN, saved.asn)
         cachedCapecKey = null
+        clearReadCaches()
         return CampusResult.Success(saved)
     }
 
@@ -533,6 +565,8 @@ class WanxiaoClient(
         private const val VERSION = 10589101
         private const val MODEL = "24031PN0DC"
         private const val UA = "Dalvik/2.1.0 (Linux; U; Android 12; 24031PN0DC Build/ccbda31.0)"
+        private const val CARD_TTL_MS = 4 * 60_000L
+        private const val TRADES_TTL_MS = 5 * 60_000L
         private val MEDIA_TEXT = "application/text; charset=utf-8".toMediaType()
         private val MEDIA_JSON = "application/json; charset=utf-8".toMediaType()
     }

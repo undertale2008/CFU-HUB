@@ -1,6 +1,7 @@
 package com.campushub.service.quzhi.protocol
 
 import com.campushub.core.common.CampusResult
+import com.campushub.core.common.TtlCache
 import com.campushub.core.data.CredentialStore
 import com.campushub.core.network.CampusHttp
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,11 @@ class QzxyClient(
     var session: QzxySession? = null
         private set
 
+    // 只读数据的进程内 TTL 缓存；成功结果才会写入，登录/退出/写操作后按需失效。
+    private val walletCache = TtlCache<Unit, QzxyWallet>()
+    private val billCache = TtlCache<String, List<QzxyBill>>()
+    private val useCodeCache = TtlCache<Unit, QzxyUseCode>()
+
     suspend fun restore(): QzxySession? {
         val loginCode = credentials.get(SERVICE, KEY_LOGIN_CODE) ?: return null
         val saved = QzxySession(
@@ -52,6 +58,7 @@ class QzxyClient(
 
     suspend fun logout() {
         session = null
+        clearReadCaches()
         credentials.clear(SERVICE)
     }
 
@@ -108,19 +115,25 @@ class QzxyClient(
         }
     }
 
-    suspend fun wallet(): CampusResult<QzxyWallet> = authed { session ->
-        when (val r = getData("/account/wallet", emptyMap(), session)) {
-            is CampusResult.Failure -> r
-            is CampusResult.Success -> {
-                val obj = r.data as? JsonObject
-                if (obj == null) CampusResult.Failure("余额响应解析失败") else CampusResult.Success(
-                    QzxyWallet(
-                        money = obj.str("money") ?: "0.00",
-                        realMoney = obj.str("accountRealMoney") ?: "0",
-                        givenMoney = obj.str("accountGivenMoney") ?: "0",
-                    ),
-                )
+    /** 钱包余额：成功结果缓存 [WALLET_TTL_MS]；force=true 时跳过缓存强制拉取。 */
+    suspend fun wallet(force: Boolean = false): CampusResult<QzxyWallet> {
+        if (!force) walletCache.get(Unit)?.let { return CampusResult.Success(it) }
+        return authed { session ->
+            when (val r = getData("/account/wallet", emptyMap(), session)) {
+                is CampusResult.Failure -> r
+                is CampusResult.Success -> {
+                    val obj = r.data as? JsonObject
+                    if (obj == null) CampusResult.Failure("余额响应解析失败") else CampusResult.Success(
+                        QzxyWallet(
+                            money = obj.str("money") ?: "0.00",
+                            realMoney = obj.str("accountRealMoney") ?: "0",
+                            givenMoney = obj.str("accountGivenMoney") ?: "0",
+                        ),
+                    )
+                }
             }
+        }.also { result ->
+            if (result is CampusResult.Success) walletCache.put(Unit, result.data, WALLET_TTL_MS)
         }
     }
 
@@ -146,7 +159,7 @@ class QzxyClient(
             mapOf("xfModel" to "0", "snCode" to snCode.trim()),
             session,
         )
-    }
+    }.also { if (it is CampusResult.Success) clearBalanceCaches() }
 
     suspend fun startDryer(snCode: String, modeId: String): CampusResult<Unit> = authed { session ->
         postAction(
@@ -154,7 +167,7 @@ class QzxyClient(
             mapOf("xfModel" to modeId, "snCode" to snCode.trim()),
             session,
         )
-    }
+    }.also { if (it is CampusResult.Success) clearBalanceCaches() }
 
     /**
      * 确认开阀/启动结果；`errorCode=1`（网络通讯慢）不是失败，返回 Success(null) 供调用方短轮询。
@@ -187,7 +200,7 @@ class QzxyClient(
                     CampusResult.Failure(env.describe())
                 }
             }
-        }
+        }.also { if (it is CampusResult.Success) clearBalanceCaches() }
     }
 
     suspend fun closeOrder(snCode: String, orderNo: String): CampusResult<Unit> = authed { session ->
@@ -205,7 +218,7 @@ class QzxyClient(
                     if (env.code == 307 || msg.contains("已在")) CampusResult.Success(Unit) else CampusResult.Failure(msg)
                 }
             }
-        }
+        }.also { if (it is CampusResult.Success) clearBalanceCaches() }
     }
 
     suspend fun queryUsing(snCode: String): CampusResult<QzxyActiveOrder> = authed { session ->
@@ -255,41 +268,55 @@ class QzxyClient(
                     )
                 }
             }
+        }.also { if (it is CampusResult.Success) clearBalanceCaches() }
+    }
+
+    /** 账单列表：成功结果按月份缓存 [BILL_TTL_MS]；force=true 时跳过缓存强制拉取。 */
+    suspend fun billList(month: String, force: Boolean = false): CampusResult<List<QzxyBill>> {
+        if (!force) billCache.get(month)?.let { return CampusResult.Success(it) }
+        return authed { session ->
+            when (val r = getData("/order/query/account/bill/list", mapOf("month" to month, "billRequestType" to "2"), session)) {
+                is CampusResult.Failure -> r
+                is CampusResult.Success -> {
+                    val array = r.data as? JsonArray ?: return@authed CampusResult.Success(emptyList())
+                    val bills = array.mapNotNull { element ->
+                        val wrapper = element as? JsonObject ?: return@mapNotNull null
+                        val dto = wrapper.obj("consumeBillDTO") ?: wrapper
+                        QzxyBill(
+                            orderId = dto.str("orderId").orEmpty(),
+                            consumeDate = dto.str("consumeDate").orEmpty(),
+                            consumeMoney = dto.str("consumeMoney") ?: "0.00",
+                            description = dto.str("description").orEmpty(),
+                        )
+                    }
+                    CampusResult.Success(bills)
+                }
+            }
+        }.also { result ->
+            if (result is CampusResult.Success) billCache.put(month, result.data, BILL_TTL_MS)
         }
     }
 
-    suspend fun billList(month: String): CampusResult<List<QzxyBill>> = authed { session ->
-        when (val r = getData("/order/query/account/bill/list", mapOf("month" to month, "billRequestType" to "2"), session)) {
-            is CampusResult.Failure -> r
-            is CampusResult.Success -> {
-                val array = r.data as? JsonArray ?: return@authed CampusResult.Success(emptyList())
-                val bills = array.mapNotNull { element ->
-                    val wrapper = element as? JsonObject ?: return@mapNotNull null
-                    val dto = wrapper.obj("consumeBillDTO") ?: wrapper
-                    QzxyBill(
-                        orderId = dto.str("orderId").orEmpty(),
-                        consumeDate = dto.str("consumeDate").orEmpty(),
-                        consumeMoney = dto.str("consumeMoney") ?: "0.00",
-                        description = dto.str("description").orEmpty(),
-                    )
-                }
-                CampusResult.Success(bills)
-            }
-        }
-    }
-
-    /** 洗澡使用码：当前码、开关状态、生效时间、今日是否还能领取新码（只读，不改码） */
-    suspend fun useCode(): CampusResult<QzxyUseCode> = authed { session ->
-        when (val r = getData("/account/useCode/new", emptyMap(), session)) {
-            is CampusResult.Failure -> r
-            is CampusResult.Success -> {
-                val obj = r.data as? JsonObject
-                if (obj == null) {
-                    CampusResult.Failure("使用码信息解析失败")
-                } else {
-                    CampusResult.Success(QzxyUseCodeParsing.parseUseCode(obj))
+    /**
+     * 洗澡使用码：当前码、开关状态、生效时间、今日是否还能领取新码（只读，不改码）。
+     * 成功结果缓存 [USE_CODE_TTL_MS]；全屏亮码页等关键场景传 force=true 强制拉取。
+     */
+    suspend fun useCode(force: Boolean = false): CampusResult<QzxyUseCode> {
+        if (!force) useCodeCache.get(Unit)?.let { return CampusResult.Success(it) }
+        return authed { session ->
+            when (val r = getData("/account/useCode/new", emptyMap(), session)) {
+                is CampusResult.Failure -> r
+                is CampusResult.Success -> {
+                    val obj = r.data as? JsonObject
+                    if (obj == null) {
+                        CampusResult.Failure("使用码信息解析失败")
+                    } else {
+                        CampusResult.Success(QzxyUseCodeParsing.parseUseCode(obj))
+                    }
                 }
             }
+        }.also { result ->
+            if (result is CampusResult.Success) useCodeCache.put(Unit, result.data, USE_CODE_TTL_MS)
         }
     }
 
@@ -315,13 +342,13 @@ class QzxyClient(
                     }
                 }
             }
-        }
+        }.also { if (it is CampusResult.Success) useCodeCache.clear() }
     }
 
     /** 「确定领取」：把候选码设为当前生效的使用码（每天仅可领取一次；同时改写 useCodeStartTime） */
     suspend fun setUseCode(code: String): CampusResult<Unit> = authed { session ->
         postAction("/account/useCode/new/set", mapOf("useCode" to code.trim()), session)
-    }
+    }.also { if (it is CampusResult.Success) useCodeCache.clear() }
 
     /** 开启 / 关闭使用码（服务端同样会改写 useCodeStartTime） */
     suspend fun setUseCodeEnabled(enabled: Boolean): CampusResult<Unit> = authed { session ->
@@ -330,7 +357,7 @@ class QzxyClient(
             mapOf("useCodeStatus" to if (enabled) "1" else "0"),
             session,
         )
-    }
+    }.also { if (it is CampusResult.Success) useCodeCache.clear() }
 
     suspend fun modes(device: QzxyDeviceInfo): CampusResult<List<QzxyMode>> = authed { session ->
         val params = mapOf(
@@ -413,6 +440,7 @@ class QzxyClient(
                     credentials.put(SERVICE, KEY_TELEPHONE, newSession.telephone)
                     credentials.put(SERVICE, KEY_NAME, newSession.name)
                 }
+                clearReadCaches()
                 CampusResult.Success(newSession)
             }
         }
@@ -439,6 +467,16 @@ class QzxyClient(
         } catch (e: Exception) {
             CampusResult.Failure(e.message ?: e::class.java.simpleName, e)
         }
+    }
+
+    private fun clearBalanceCaches() {
+        walletCache.clear()
+        billCache.clear()
+    }
+
+    private fun clearReadCaches() {
+        clearBalanceCaches()
+        useCodeCache.clear()
     }
 
     private suspend fun getData(path: String, params: Map<String, String>, session: QzxySession): CampusResult<JsonElement?> {
@@ -568,6 +606,9 @@ class QzxyClient(
         private const val BASE_URL = "https://v3-api.china-qzxy.cn"
         private const val UA = "okhttp/4.12.0"
         private const val SERVICE = "quzhi"
+        private const val WALLET_TTL_MS = 5 * 60_000L
+        private const val BILL_TTL_MS = 5 * 60_000L
+        private const val USE_CODE_TTL_MS = 60_000L
         private const val CONFIG_KEYS =
             "module_list,advertise_type,question_list,service_phone_list,banner_list_app,activity_list_app,aliCard_popup_config"
 
