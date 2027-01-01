@@ -3,6 +3,7 @@ package com.campushub.service.tmall.protocol
 import com.campushub.core.common.CampusResult
 import com.campushub.core.data.CredentialStore
 import com.campushub.core.network.CampusHttp
+import com.campushub.core.network.ProtocolLog
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 
 /**
@@ -26,7 +28,15 @@ import okhttp3.OkHttpClient
  */
 class TmallClient(
     private val credentials: CredentialStore,
-    private val http: OkHttpClient = CampusHttp.createClient("tmall"),
+    /**
+     * Cookie 由 [TmallMtopClient] 自己维护，必须关闭 OkHttp 自带的 CookieJar。
+     *
+     * OkHttp 4.12 的 BridgeInterceptor 只要 jar 非空，就会无条件用 jar 里的 Cookie
+     * 覆盖请求上手动设置的 Cookie 头。mtop 响应的 Set-Cookie 会把 `.taobao.com`
+     * 域的 cookie2 / 只有 `_m_h5_tk` 的 jar 写进来，于是导入的 `.confong.cn` cookie2
+     * 在第一次握手后就被顶掉，后续请求持续掉校园登录态（扫二维码添加设备失败）。
+     */
+    private val http: OkHttpClient = CampusHttp.createClient("tmall", cookieJar = CookieJar.NO_COOKIES),
 ) {
     @Volatile
     var session: Map<String, String>? = null
@@ -40,20 +50,38 @@ class TmallClient(
         val map = decodeCookies(raw) ?: return null
         if (map.isEmpty()) return null
         session = map
+        ProtocolLog.record(
+            "tmall",
+            "restore ok count=${map.size} keys=${map.keys.joinToString(",")} hasCookie2=${!map["cookie2"].isNullOrBlank()}",
+        )
         return map
     }
 
     /** 导入 Cookie（支持 Cookie 头/多行 Set-Cookie/JSON）；至少需要 cookie2 */
     suspend fun importCookies(raw: String): CampusResult<Map<String, String>> {
         val parsed = TmallCookieImport.parse(raw)
+        val duplicateCookie2 = Regex("(?i)\\bcookie2\\b").findAll(raw).count()
         if (parsed.isEmpty()) {
+            ProtocolLog.record("tmall", "importCookies failed: no cookie parsed (dupCookie2=$duplicateCookie2)")
             return CampusResult.Failure("没有解析到 Cookie，请粘贴包含 cookie2=... 的 Cookie 字符串")
         }
         if (parsed["cookie2"].isNullOrBlank()) {
+            ProtocolLog.record(
+                "tmall",
+                "importCookies failed: no cookie2 keys=${parsed.keys.joinToString(",")} dupCookie2=$duplicateCookie2",
+            )
             return CampusResult.Failure("缺少 cookie2：请复制已登录天猫校园请求头里的完整 Cookie（需含 .confong.cn 域的 cookie2）")
         }
         credentials.put(SERVICE, KEY_COOKIES, encodeCookies(parsed))
         session = parsed
+        ProtocolLog.record(
+            "tmall",
+            "importCookies ok count=${parsed.size} keys=${parsed.keys.joinToString(",")} " +
+                "cookie2Len=${parsed["cookie2"]?.length ?: 0} dupCookie2=$duplicateCookie2",
+        )
+        if (duplicateCookie2 > 1) {
+            ProtocolLog.record("tmall", "warn: 检测到多个 cookie2，解析采用最后一条；若来自不同域可能误用 .taobao.com 版本")
+        }
         return CampusResult.Success(parsed)
     }
 
@@ -66,6 +94,10 @@ class TmallClient(
     private suspend fun <T> withApi(block: suspend (TmallWaterApi) -> T): CampusResult<T> {
         val current = session ?: restore()
             ?: return CampusResult.Failure("请先导入天猫校园登录态（Cookie）")
+        if (current["cookie2"].isNullOrBlank()) {
+            ProtocolLog.record("tmall", "withApi abort: session lacks cookie2 keys=${current.keys.joinToString(",")}")
+            return CampusResult.Failure("登录态缺少 cookie2，请重新导入 .confong.cn 域的 cookie2")
+        }
         val jar = LinkedHashMap(current)
         val mtop = TmallMtopClient(jar, http)
         val api = TmallWaterApi(mtop)
@@ -75,9 +107,11 @@ class TmallClient(
             return CampusResult.Success(result)
         } catch (e: TmallMtopException) {
             persistCookiesIfChanged(current, jar)
+            ProtocolLog.record("tmall", "api failed code=${e.code} detail=${e.detail} ret=${e.ret}")
             return CampusResult.Failure(e.human(), e)
         } catch (e: Exception) {
             persistCookiesIfChanged(current, jar)
+            ProtocolLog.record("tmall", "api error ${e.javaClass.simpleName}: ${e.message}")
             return CampusResult.Failure(e.message ?: e::class.java.simpleName, e)
         }
     }
@@ -93,8 +127,20 @@ class TmallClient(
     /** 解析二维码/设备号并查询设备详情（不自动保存；保存见 [rememberDevice]） */
     suspend fun queryDevice(input: String): CampusResult<TmallWaterDevice> {
         val scanned = TmallParsing.parseQr(input)
-            ?: return CampusResult.Failure("无法识别设备二维码或编号（应为 tmxy… 或 9-20 位数字设备号）")
-        return withApi { api -> api.deviceInfo(scanned.code) }
+        ProtocolLog.record("tmall", "queryDevice input=${input.take(180)} parsed=${scanned?.code ?: "<null>"}")
+        if (scanned == null) {
+            return CampusResult.Failure("无法识别设备二维码或编号（应为 tmxy… 或 9-20 位数字设备号）")
+        }
+        val result = withApi { api -> api.deviceInfo(scanned.code) }
+        when (result) {
+            is CampusResult.Success -> ProtocolLog.record(
+                "tmall",
+                "deviceInfo ok resNo=${result.data.resNo} name=${result.data.name} online=${result.data.online} " +
+                    "canUse=${result.data.canUse} inBusiness=${result.data.inBusinessTime} fault=${result.data.faultText.take(80)}",
+            )
+            is CampusResult.Failure -> ProtocolLog.record("tmall", "deviceInfo failed: ${result.message}")
+        }
+        return result
     }
 
     /** 解锁接水（服务端建单 + 开锁）；之后需人在饮水机上按「开始/出水」键 */
@@ -128,6 +174,7 @@ class TmallClient(
         val list = devices().toMutableList()
         val idx = list.indexOfFirst { it.resNo == device.resNo }
         if (idx < 0 && list.size >= MAX_DEVICES) {
+            ProtocolLog.record("tmall", "rememberDevice failed: limit reached (${list.size})")
             return CampusResult.Failure("已保存 $MAX_DEVICES 台饮水机，请先移除一台再导入")
         }
         val old = list.getOrNull(idx)
@@ -141,6 +188,7 @@ class TmallClient(
         if (idx >= 0) list[idx] = entry else list.add(entry)
         val saved = list.sortedByDescending { it.lastUsedAt }
         saveDevices(saved)
+        ProtocolLog.record("tmall", "rememberDevice ok resNo=${device.resNo} total=${saved.size}")
         return CampusResult.Success(saved)
     }
 
@@ -183,6 +231,9 @@ class TmallClient(
     }.getOrNull()
 
     private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+
+    /** 测试用：确认默认 OkHttp 客户端刻意禁用自带 CookieJar（Cookie 由 [TmallMtopClient] 维护）。 */
+    internal fun httpForTest(): OkHttpClient = http
 
     companion object {
         private const val SERVICE = "tmall"

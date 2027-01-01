@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -83,6 +84,7 @@ fun QrScannerScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        Log.i("TmallScan", "camera permission granted=$granted")
         hasPermission = granted
         askedOnce = true
     }
@@ -97,6 +99,7 @@ fun QrScannerScreen(
     var bindError by remember { mutableStateOf<String?>(null) }
     val executor = remember { Executors.newSingleThreadExecutor() }
     val decoded = remember { AtomicBoolean(false) }
+    val loggedFirstFrame = remember { AtomicBoolean(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -132,9 +135,16 @@ fun QrScannerScreen(
                             .build()
                         analysis.setAnalyzer(executor) { proxy ->
                             try {
+                                if (loggedFirstFrame.compareAndSet(false, true)) {
+                                    Log.i(
+                                        "TmallScan",
+                                        "first frame ${proxy.width}x${proxy.height} planes=${proxy.planes.size}",
+                                    )
+                                }
                                 if (!decoded.get()) {
                                     val text = decodeQrProxy(proxy, reader)
                                     if (!text.isNullOrBlank() && decoded.compareAndSet(false, true)) {
+                                        Log.i("TmallScan", "QR decoded chars=${text.length}")
                                         ContextCompat.getMainExecutor(context).execute { onDecoded(text) }
                                     }
                                 }
@@ -149,7 +159,9 @@ fun QrScannerScreen(
                             preview,
                             analysis,
                         )
+                        Log.i("TmallScan", "camera bound, analysis started")
                     }.onFailure { error ->
+                        Log.w("TmallScan", "camera bind failed", error)
                         bindError = "相机启动失败：${error.message ?: error::class.java.simpleName}"
                     }
                 },
