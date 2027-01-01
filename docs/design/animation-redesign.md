@@ -440,6 +440,7 @@
 - **D3**：预测性返回保持关闭（manifest 的 `enableOnBackInvokedCallback="false"`），普通共享元素进入/返回不需要它。
 - **D4**：容器变换覆盖今日顶部三个入口、服务页原生目标卡片、学习通课程列表→课程详情；WebView、扫码、登录、相机、表单等不参与。
 - **D5**：过度滚动先做成最小自定义工厂（阻尼平移+回弹，不缩放），先覆盖“我的/关于”。
+- **D5 后续（2027-01-02 用户反馈）**：过度滚动已全局提供给四个主 tab 及子页面；`Me` 的二级页面也接入方向性水平切换。
 - **D6**：接受 Material 3 1.4.0 带来的组件默认视觉/动效变化；先以编译和真机回归确认。
 
 ### 10.2 已完成
@@ -450,6 +451,7 @@
 - `feat: 我的/关于使用平移式自定义过度滚动`（4afb9cf）：基于 Compose Foundation 的 `OverscrollFactory` 做阻尼平移和回弹；没有缩放整页，也没有引入玻璃/模糊。
 - `feat: 学习通课程列表到详情接入共享容器过渡`（df4022d）：`ChaoxingFlow` 加内部 `AnimatedContent`，课程列表卡片 → 课程详情页共享容器；课程加载态等相同 stage key 不触发转场。
 - 实验发现：Material 3 1.4.0 的 `MotionScheme` / `MaterialTheme.motionScheme` 在 Kotlin 侧为 internal，外部不可直接引用；因此实际使用 Compose 官方 `tween`/`spring`，参数仍集中管理。
+- v11（帧时间分析后）：登录态只在启动/进入 Me 或 Services 时刷新，凭据加解密移到 IO，Tmall/Wanxiao/Quzhi 复用内存会话；过度滚动改为 `placeWithLayer` 并全局提供；Me 二级页接水平切换；帧采集按 intended vsync 去重并加入主线程看门狗。详见 `docs/engineering/frame-analysis.md`。
 
 ### 10.3 验证与待验证
 

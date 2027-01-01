@@ -2,11 +2,12 @@
 
 > 数据来源：2027-01-02 的 v10 测试模式导出日志（真机 Android 16，120Hz，动画倍率 1.0，省电模式关闭）。日志文件含账号/Cookie 等信息，不提交仓库。
 > 采集方式：测试模式中的 `FrameMetricsLogger`。每 2 秒输出 `[fps]` 汇总；卡顿帧输出 `[jank]` 及 `total/input/anim/layout/draw/sync/gpu/swap/cmd` 分项；另记录当前路由、刷新率、省电模式等。
+> 2027-01-02：v11 已按本记录修复并构建，`testDebugUnitTest` / `:app:lintDebug` 通过；真机复测待用户安装后执行。
 
 ## 1. 结论摘要
 
 1. **最严重的卡顿与页面路由切换强相关**。一次约 80 秒的测试会话里，页面切换/返回后反复出现 180～382ms 的单帧；这些帧里 UI 分项通常只有约 15～30ms，GPU 约 5～12ms，剩余大量时间不在 FrameMetrics 的 UI 分项内，符合“主线程在帧外被某段同步工作阻塞”的表现。
-2. **每次路由变化都在重新读取登录态**。同一会话中 `[protocol] [tmall] restore` 出现 124 次；代码中 `LaunchedEffect(services, currentRoute) { reloadSessions() }` 会在每次路由变化时恢复 5 个服务，回到今日页的 `TodayPresenter` 还会恢复 3 个服务。`wanxiao` 一次恢复要读 9 个加密 key，`quzhi` 6 个；这些恢复此前跑在主线程协程里。这是大卡顿的首要嫌疑，已开始修复。
+2. **每次路由变化都在重新读取登录态**。同一会话中 `[protocol] [tmall] restore` 出现 124 次；代码中 `LaunchedEffect(services, currentRoute) { reloadSessions() }` 会在每次路由变化时恢复 5 个服务，回到今日页的 `TodayPresenter` 还会恢复 3 个服务。`wanxiao` 一次恢复要读 9 个加密 key，`quzhi` 6 个；这些恢复此前跑在主线程协程里。这是大卡顿的首要嫌疑，v11 已修复（见 §3）。
 3. **稳态帧也高于 120Hz 预算**。Me 页面滚动时常见 total 12～14ms、GPU 7～9ms，而 120Hz 的预算是 8.33ms；这解释了“有些时候顿一下、再回去”的持续顿挫感。自定义 overscroll 当时用重建 placement 翻译整块内容，改为硬件层 `placeWithLayer` 后再验证是否有改善。
 4. **测量器本身的一次性误差**：v10 中部分 jank 回调成对出现，FPS 汇总出现 143/195/240 等超过 120 的值。下一次构建已按 `FrameMetrics.INTENDED_VSYNC_TIMESTAMP` 去重，并把 jank 明细日志门槛提高到 3 倍帧预算，减少测试模式自身开销。
 
@@ -38,7 +39,7 @@
 - 在 Me 页面、无省电且动画倍率为 1 的条件下，FrameMetrics 常见 total 12～14ms、GPU 7～9ms；120Hz 预算 8.33ms。
 - 自定义 `CampusOverscroll` 的位移原先通过普通 `place` 翻译整个滚动内容；改为 `placeWithLayer { translationY = ... }`，并扩大到四个主 tab（实际为全局提供）以减少逐帧重绘。
 
-## 3. 已做的修复（用于下一轮验证）
+## 3. v11 已做的修复
 
 - 登录态恢复只发生在启动、进入「我的」或「服务」时；`loadSessionStates` 的子任务切换到 `Dispatchers.IO`。
 - `EncryptedCredentialStore` 的加密/解密读写统一在 `Dispatchers.IO` 执行。
