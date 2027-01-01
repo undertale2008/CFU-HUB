@@ -25,6 +25,7 @@ object FrameMetricsLogger {
     private const val TAG = "CFU-Frames"
     private const val SUMMARY_WINDOW_NS = 2_000_000_000L
     private const val JANK_MULTIPLIER = 1.5
+    private const val JANK_LOG_MULTIPLIER = 3.0
 
     private val active = AtomicBoolean(false)
     private var window: Window? = null
@@ -37,10 +38,14 @@ object FrameMetricsLogger {
     private var jankCount: Int = 0
     private var totalSumNs: Long = 0L
     private var maxTotalNs: Long = 0L
+    private var lastIntendedVsync: Long = Long.MIN_VALUE
     private val totals = ArrayList<Long>(256)
 
     @Volatile
     private var currentScreen: String = "startup"
+
+    val screen: String
+        get() = currentScreen
 
     fun setScreen(route: String?) {
         val label = route ?: "startup"
@@ -64,6 +69,7 @@ object FrameMetricsLogger {
         handler = newHandler
         listener = newListener
         frameIntervalNs = intervalNs
+        lastIntendedVsync = Long.MIN_VALUE
         resetWindow(0L)
         active.set(true)
         activity.window.addOnFrameMetricsAvailableListener(newListener, newHandler)
@@ -120,6 +126,11 @@ object FrameMetricsLogger {
     private fun process(metrics: FrameMetrics, listenerDropCount: Int) {
         val nowNs = SystemClock.elapsedRealtimeNanos()
         val total = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+        val intendedVsync = metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+        if (intendedVsync != 0L) {
+            if (intendedVsync == lastIntendedVsync) return
+            lastIntendedVsync = intendedVsync
+        }
         if (windowStartNs == 0L) windowStartNs = nowNs
 
         frameCount++
@@ -130,7 +141,9 @@ object FrameMetricsLogger {
         val jankThresholdNs = (frameIntervalNs * JANK_MULTIPLIER).toLong()
         if (total > jankThresholdNs) {
             jankCount++
-            logJank(metrics, total, listenerDropCount)
+            if (total > (frameIntervalNs * JANK_LOG_MULTIPLIER).toLong()) {
+                logJank(metrics, total, listenerDropCount)
+            }
         }
 
         val elapsedNs = nowNs - windowStartNs

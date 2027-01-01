@@ -62,6 +62,7 @@ class WanxiaoClient(
     private val tradesCache = TtlCache<String, List<WanxiaoTrade>>()
 
     suspend fun restore(): WanxiaoSession? {
+        session?.let { return it }
         val token = credentials.get(SERVICE, KEY_TOKEN) ?: return null
         val saved = WanxiaoSession(
             phone = credentials.get(SERVICE, KEY_PHONE).orEmpty(),

@@ -43,6 +43,7 @@ class QzxyClient(
     private val useCodeCache = TtlCache<Unit, QzxyUseCode>()
 
     suspend fun restore(): QzxySession? {
+        session?.let { return it }
         val loginCode = credentials.get(SERVICE, KEY_LOGIN_CODE) ?: return null
         val saved = QzxySession(
             loginCode = loginCode,

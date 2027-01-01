@@ -26,6 +26,7 @@ import com.campushub.core.data.DarkMode
 import com.campushub.core.data.SettingsStore
 import com.campushub.core.data.UiStyle
 import com.campushub.core.designsystem.CampusHubTheme
+import com.campushub.core.designsystem.CampusOverscrollHost
 import com.campushub.core.designsystem.CampusVisualStyle
 import org.koin.core.context.GlobalContext
 import kotlinx.coroutines.flow.first
@@ -74,12 +75,15 @@ class MainActivity : ComponentActivity() {
                     .collectLatest { enabled ->
                         if (enabled) {
                             FrameMetricsLogger.start(this@MainActivity)
+                            MainThreadBlockLogger.start()
                             try {
                                 awaitCancellation()
                             } finally {
+                                MainThreadBlockLogger.stop()
                                 FrameMetricsLogger.stop()
                             }
                         } else {
+                            MainThreadBlockLogger.stop()
                             FrameMetricsLogger.stop()
                         }
                     }
@@ -106,7 +110,9 @@ class MainActivity : ComponentActivity() {
                 UiStyle.CLASSIC -> CampusVisualStyle.CLASSIC
             }
             CampusHubTheme(seedColor = Color(settings.themeColorArgb), darkTheme = dark, style = visualStyle) {
-                CampusHubRoot(chaoxing.controller)
+                CampusOverscrollHost {
+                    CampusHubRoot(chaoxing.controller)
+                }
             }
         }
     }

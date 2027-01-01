@@ -321,7 +321,9 @@ private class CampusOverscrollNode(
             if (offsetY == 0f) {
                 placeable.place(0, 0)
             } else {
-                placeable.place(0, round(offsetY).toInt())
+                placeable.placeWithLayer(0, 0) {
+                    translationY = round(offsetY).toFloat()
+                }
             }
         }
     }

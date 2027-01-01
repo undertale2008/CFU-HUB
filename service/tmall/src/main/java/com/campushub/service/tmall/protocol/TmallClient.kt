@@ -46,6 +46,7 @@ class TmallClient(
 
     /** 恢复本机保存的登录态 Cookie；没有返回 null */
     suspend fun restore(): Map<String, String>? {
+        session?.let { return it }
         val raw = credentials.get(SERVICE, KEY_COOKIES) ?: return null
         val map = decodeCookies(raw) ?: return null
         if (map.isEmpty()) return null

@@ -124,6 +124,7 @@ import com.campushub.service.quzhi.protocol.QzxyClient
 import com.campushub.service.tmall.protocol.TmallClient
 import com.campushub.service.wanxiao.protocol.WanxiaoClient
 import com.campushub.service.daomeng.protocol.DaomengWebClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -167,12 +168,31 @@ private val topLevelDestinations = listOf(
 private fun topLevelIndex(route: String?): Int =
     topLevelDestinations.indexOfFirst { it.route == route }
 
-/** 只有两个端点都是主 tab 时才返回方向：1 表示向右，-1 表示向左，0 表示不做 tab 滑动。 */
-private fun topLevelDirection(initialRoute: String?, targetRoute: String?): Int {
-    val from = topLevelIndex(initialRoute)
-    val to = topLevelIndex(targetRoute)
-    if (from < 0 || to < 0 || from == to) return 0
-    return if (to > from) 1 else -1
+private fun meRouteDepth(route: String?): Int? = when (route) {
+    "me" -> 0
+    "me/appearance", "me/widgets", "me/backup", "me/about" -> 1
+    "me/legal" -> 2
+    else -> null
+}
+
+/**
+ * 返回导航滑动方向：1 向右、-1 向左、0 不做滑动。
+ * 主 tab 按 tab 顺序；Me 的二级页按层级（根页 0、设置/关于 1、关于里的法律页 2）。
+ */
+private fun screenDirection(initialRoute: String?, targetRoute: String?): Int {
+    val fromTab = topLevelIndex(initialRoute)
+    val toTab = topLevelIndex(targetRoute)
+    if (fromTab >= 0 && toTab >= 0) {
+        if (fromTab == toTab) return 0
+        return if (toTab > fromTab) 1 else -1
+    }
+    val fromMe = meRouteDepth(initialRoute)
+    val toMe = meRouteDepth(targetRoute)
+    if (fromMe != null && toMe != null) {
+        if (fromMe == toMe) return 0
+        return if (toMe > fromMe) 1 else -1
+    }
+    return 0
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -192,7 +212,7 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
     val settings by settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val useWideTabMotion = LocalConfiguration.current.smallestScreenWidthDp >= 600
     val tabAwareEnter: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
-        val direction = topLevelDirection(
+        val direction = screenDirection(
             initialState.destination.route,
             targetState.destination.route,
         )
@@ -216,7 +236,7 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
         }
     }
     val tabAwareExit: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
-        val direction = topLevelDirection(
+        val direction = screenDirection(
             initialState.destination.route,
             targetState.destination.route,
         )
@@ -243,7 +263,10 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
     val reloadSessions: () -> Unit = {
         timetableScope.launch { sessionStates = loadSessionStates(services) }
     }
-    LaunchedEffect(services, currentRoute) { reloadSessions() }
+    LaunchedEffect(services) { reloadSessions() }
+    LaunchedEffect(currentRoute) {
+        if (currentRoute == "me" || currentRoute == "services") reloadSessions()
+    }
     val openService: (String) -> Unit = { id ->
         if (id in openableServiceIds) {
             navController.navigate(id) { launchSingleTop = true }
@@ -833,7 +856,7 @@ private fun CodeScreen(serviceId: String?, onBack: () -> Unit) {
 
 private suspend fun loadSessionStates(services: List<CampusService>): Map<String, SessionState> = coroutineScope {
     val deferred = services.map { service ->
-        async { runCatching { service.sessionState() }.getOrDefault(SessionState.NOT_CONFIGURED) }
+        async(Dispatchers.IO) { runCatching { service.sessionState() }.getOrDefault(SessionState.NOT_CONFIGURED) }
     }
     services.map { it.descriptor.id }.zip(deferred.awaitAll()).toMap()
 }

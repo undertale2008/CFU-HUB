@@ -5,7 +5,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.campushub.core.data.crypto.KeystoreCipher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 interface CredentialStore {
     suspend fun put(serviceId: String, key: String, value: String)
@@ -26,29 +28,35 @@ class EncryptedCredentialStore(
 ) : CredentialStore {
 
     override suspend fun put(serviceId: String, key: String, value: String) {
-        context.credentialsDataStore.edit { prefs ->
-            prefs[stringPreferencesKey(prefKey(serviceId, key))] = cipher.encrypt(value)
+        withContext(Dispatchers.IO) {
+            context.credentialsDataStore.edit { prefs ->
+                prefs[stringPreferencesKey(prefKey(serviceId, key))] = cipher.encrypt(value)
+            }
         }
     }
 
-    override suspend fun get(serviceId: String, key: String): String? {
+    override suspend fun get(serviceId: String, key: String): String? = withContext(Dispatchers.IO) {
         val raw = context.credentialsDataStore.data.first()[stringPreferencesKey(prefKey(serviceId, key))]
-            ?: return null
-        return cipher.decrypt(raw)
+            ?: return@withContext null
+        cipher.decrypt(raw)
     }
 
     override suspend fun remove(serviceId: String, key: String) {
-        context.credentialsDataStore.edit { prefs ->
-            prefs.remove(stringPreferencesKey(prefKey(serviceId, key)))
+        withContext(Dispatchers.IO) {
+            context.credentialsDataStore.edit { prefs ->
+                prefs.remove(stringPreferencesKey(prefKey(serviceId, key)))
+            }
         }
     }
 
     override suspend fun clear(serviceId: String) {
         val prefix = "$serviceId."
-        context.credentialsDataStore.edit { prefs ->
-            prefs.asMap().keys
-                .filter { it.name.startsWith(prefix) }
-                .forEach { prefs.remove(it) }
+        withContext(Dispatchers.IO) {
+            context.credentialsDataStore.edit { prefs ->
+                prefs.asMap().keys
+                    .filter { it.name.startsWith(prefix) }
+                    .forEach { prefs.remove(it) }
+            }
         }
     }
 
