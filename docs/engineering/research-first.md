@@ -3,6 +3,8 @@
 > 适用范围：CFU-HUB 的界面、动画、导航、性能、构建和新功能开发。
 > 目的：先把官方能力、成熟实现和版本限制查清楚，再决定使用现成方案、复用开源实现还是自己写；同时保证每个决定有来源、有测量、可回退。
 > 修订日期：2027-01-01。配套文档：`docs/design/animation-redesign.md`。
+>
+> 2027-01-02 实施勘误：Material 3 1.4.0 的 `MotionScheme` / `MaterialTheme.motionScheme` 在 Kotlin 侧为 internal，外部模块不能直接引用；本项目最终改用 Compose 官方 `tween`/`spring` 并把参数集中在 `CampusMotion` 一处。升级 BOM 后 `LocalOverscrollFactory` 可以正常使用。
 
 ## 1. 基本规则
 
@@ -53,11 +55,11 @@
 | `SharedTransitionLayout` / `sharedElement` / `sharedBounds` | Compose 1.7 起（当时为实验 API） | Compose 1.7.6 有；需要 `@OptIn` 并验证 |
 | Navigation 2 的共享元素入口 | Navigation 2.8+（官方文档要求） | 当前 Navigation Compose 2.8.5 满足 |
 | `OverscrollFactory` / `LocalOverscrollFactory` | Compose Foundation 1.8.0-alpha05 起 | 当前 1.7.6 没有；不能直接编译 |
-| `MotionScheme` | Material 3 1.4.0+ | 当前 Material 3 1.3.1 没有 |
+| `MotionScheme` | Material 3 1.4.0+ | 当前 Material 3 1.3.1 没有；1.4.0 中该 API 在 Kotlin 侧仍为 internal，外部不能直接引用，实际改用 Compose `tween`/`spring` |
 
 结论：**先查版本，再决定方案**。如果能力不存在，方案要么等待/单独升级依赖，要么使用当前版本可用的替代实现；不要先写代码再发现 API 不存在。
 
-当前建议的最小升级目标是 **Compose BOM 2025.09.01（Compose 1.9.2 / Material 3 1.4.0）**，先保持 Kotlin 2.1.21、AGP 8.9.1、Navigation 2.8.5、Activity 1.10.0 做一次独立编译验证；具体依据、Kotlin/AGP 兼容风险和回滚顺序见 `docs/design/animation-redesign.md` §3。
+当前建议的最小升级目标是 **Compose BOM 2025.09.01（Compose 1.9.2 / Material 3 1.4.0）**，先保持 Kotlin 2.1.21、AGP 8.9.1、Navigation 2.8.5、Activity 1.10.0 做一次独立编译验证；具体依据、Kotlin/AGP 兼容风险和回滚顺序见 `docs/design/animation-redesign.md` §3。2027-01-02 已按此完成升级并通过 debug 编译。
 
 ## 3. 实现方式的选择顺序
 

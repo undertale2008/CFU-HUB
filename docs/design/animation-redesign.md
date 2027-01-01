@@ -1,10 +1,12 @@
 # CFU-HUB 动画与流畅度改造方案
 
 > 调研日期：2027-01-01
-> 状态：调研结论与实施方案；本文不包含功能实现。
+> 状态：调研结论与实施方案；2027-01-02 起分批实施，见 §10。
 > 配套文档：`docs/engineering/research-first.md`（研究先行/不重复造轮子的流程与清单）
 > 现有设计约束：`docs/design/redesign.md`（尤其 §4“不照搬”）
 > 说明：Compose 版本以 `gradle/libs.versions.toml` 和 Gradle 实际解析为准。本文给出的目标版本是“能同时使用 SharedTransitionLayout、LocalOverscrollFactory、MotionScheme 的最小组合”，不是强制直接跳到 NeriPlayer 的 2026.12 版本组合。
+
+> 2027-01-02 实施记录：用户确认“自己看着做”。已按推荐默认推进并完成依赖升级、主 tab 平移、今日入口/服务卡片/学习通课程容器缩放、我的/关于平移式过度滚动；预测性返回保持关闭。Material 3 1.4.0 的 `MotionScheme` 在 Kotlin 侧是 internal，实际改用 Compose 官方缓动并集中到 `CampusMotion`。详见 §10。
 
 ## 0. 结论与待拍板事项
 
@@ -428,3 +430,29 @@
 - `app/build.gradle.kts`、`app/proguard-rules.pro`、`app/src/main/baseline-prof.txt`：当前 R8/裁剪/手写 baseline profile。
 - `feature/me/src/main/java/com/campushub/feature/me/AboutScreen.kt`、`MeScreen.kt`：`CampusPageScaffold` + `LazyColumn`。
 - `docs/design/redesign.md`：现有设计决定及“不照搬”约束。
+
+## 10. 实施记录（2027-01-02）
+
+### 10.1 已采用的决定
+
+- **D1**：主 tab 只做点击/底栏选择后的方向性整页水平平移，不做手指左右拖动分页，不做底栏拖拽切 tab。
+- **D2**：Compose BOM 升到 2025.09.01（Compose 1.9.2 / Material 3 1.4.0），Kotlin 2.1.21、AGP 8.9.1、Navigation 2.8.5、Activity 1.10.0 保持不动。
+- **D3**：预测性返回保持关闭（manifest 的 `enableOnBackInvokedCallback="false"`），普通共享元素进入/返回不需要它。
+- **D4**：容器变换覆盖今日顶部三个入口、服务页原生目标卡片、学习通课程列表→课程详情；WebView、扫码、登录、相机、表单等不参与。
+- **D5**：过度滚动先做成最小自定义工厂（阻尼平移+回弹，不缩放），先覆盖“我的/关于”。
+- **D6**：接受 Material 3 1.4.0 带来的组件默认视觉/动效变化；先以编译和真机回归确认。
+
+### 10.2 已完成
+
+- `build: 升级 Compose BOM 到 2025.09.01`（a6b4a20）。
+- `feat: 主 tab 点击切换改为方向性水平平移`（682f934）：新增 `CampusMotion`，手机只平移，最小宽度 >=600dp 才叠加 0.94→1 缩放/透明度；二级页使用 220/240ms 的集中淡入淡出。
+- `feat: 今日入口和服务卡片接入共享容器缩放`（569adc2）：`SharedTransitionLayout` + `sharedBounds`，今日三个入口和服务页原生卡片作为来源；`route:`/`service:` key 与目标页匹配；Web/Map 不参与。
+- `feat: 我的/关于使用平移式自定义过度滚动`（4afb9cf）：基于 Compose Foundation 的 `OverscrollFactory` 做阻尼平移和回弹；没有缩放整页，也没有引入玻璃/模糊。
+- `feat: 学习通课程列表到详情接入共享容器过渡`（df4022d）：`ChaoxingFlow` 加内部 `AnimatedContent`，课程列表卡片 → 课程详情页共享容器；课程加载态等相同 stage key 不触发转场。
+- 实验发现：Material 3 1.4.0 的 `MotionScheme` / `MaterialTheme.motionScheme` 在 Kotlin 侧为 internal，外部不可直接引用；因此实际使用 Compose 官方 `tween`/`spring`，参数仍集中管理。
+
+### 10.3 验证与待验证
+
+- 已通过：各阶段 `:app:compileDebugKotlin`；升级 BOM 后的 `:app:assembleDebug`；R8/资源裁剪的上一版 release 构建成功。
+- 最终完整 release + R8 + baseline profile 构建、lint/单测、真机交互（tab 方向、快速连点、共享元素返回、过度滚动回弹、学习通课程进出）仍需在收尾时完成并记录。
+- 测试时关闭测试模式；性能对比使用 release、同一设备、同一路径。
