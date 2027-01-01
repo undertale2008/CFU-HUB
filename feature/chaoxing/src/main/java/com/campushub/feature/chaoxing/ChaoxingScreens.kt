@@ -1,5 +1,6 @@
 package com.campushub.feature.chaoxing
 
+import androidx.compose.animation.AnimatedContent
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -55,11 +56,14 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.campushub.core.designsystem.CampusCard
+import com.campushub.core.designsystem.CampusSharedAnimatedVisibilityScope
+import com.campushub.core.designsystem.CampusSharedKeys
 import com.campushub.core.designsystem.CampusTopBar
 import com.campushub.core.designsystem.Hairline
 import com.campushub.core.designsystem.LabelValueRow
 import com.campushub.core.designsystem.Pill
 import com.campushub.core.designsystem.SectionHeader
+import com.campushub.core.designsystem.campusSharedBounds
 import com.campushub.service.chaoxing.protocol.ChaoxingActivity
 import com.campushub.service.chaoxing.protocol.ChaoxingEveningCheck
 import com.campushub.service.chaoxing.protocol.ChaoxingGeo
@@ -82,45 +86,65 @@ import java.util.Locale
 
 @Composable
 fun ChaoxingFlow(controller: ChaoxingController, onBack: () -> Unit) {
-    when (val stage = controller.stage) {
-        ChaoxingStage.Boot -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+    AnimatedContent(
+        targetState = controller.stage,
+        contentKey = { it.stageKey() },
+        label = "chaoxing-stage",
+    ) { stage ->
+        CampusSharedAnimatedVisibilityScope(this) {
+            when (stage) {
+                ChaoxingStage.Boot -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                ChaoxingStage.Login -> LoginScreen(controller = controller, onBack = onBack)
+                ChaoxingStage.Home -> {
+                    BackHandler { onBack() }
+                    HomeScreen(controller = controller, onBack = onBack)
+                }
+                ChaoxingStage.Courses -> {
+                    BackHandler { controller.back() }
+                    CoursesScreen(controller = controller)
+                }
+                ChaoxingStage.Notices -> {
+                    BackHandler { controller.back() }
+                    NoticesScreen(controller = controller)
+                }
+                is ChaoxingStage.Course -> {
+                    BackHandler { controller.back() }
+                    CourseScreen(controller = controller, stage = controller.courseView(stage))
+                }
+                is ChaoxingStage.Work -> {
+                    BackHandler { controller.back() }
+                    WorkDetailScreen(controller = controller, stage = stage)
+                }
+                ChaoxingStage.Timetable -> {
+                    BackHandler { controller.back() }
+                    TimetableScreen(controller = controller, onBack = { controller.back() })
+                }
+                ChaoxingStage.EveningCheck -> {
+                    BackHandler { controller.back() }
+                    EveningCheckScreen(controller = controller)
+                }
             }
-        }
-        ChaoxingStage.Login -> LoginScreen(controller = controller, onBack = onBack)
-        ChaoxingStage.Home -> {
-            BackHandler { onBack() }
-            HomeScreen(controller = controller, onBack = onBack)
-        }
-        ChaoxingStage.Courses -> {
-            BackHandler { controller.back() }
-            CoursesScreen(controller = controller)
-        }
-        ChaoxingStage.Notices -> {
-            BackHandler { controller.back() }
-            NoticesScreen(controller = controller)
-        }
-        is ChaoxingStage.Course -> {
-            BackHandler { controller.back() }
-            CourseScreen(controller = controller, stage = controller.courseView(stage))
-        }
-        is ChaoxingStage.Work -> {
-            BackHandler { controller.back() }
-            WorkDetailScreen(controller = controller, stage = stage)
-        }
-        ChaoxingStage.Timetable -> {
-            BackHandler { controller.back() }
-            TimetableScreen(controller = controller, onBack = { controller.back() })
-        }
-        ChaoxingStage.EveningCheck -> {
-            BackHandler { controller.back() }
-            EveningCheckScreen(controller = controller)
         }
     }
     controller.dialog?.let { state ->
         SignDialog(controller = controller, state = state)
     }
+}
+
+private fun ChaoxingStage.stageKey(): String = when (this) {
+    ChaoxingStage.Boot -> "boot"
+    ChaoxingStage.Login -> "login"
+    ChaoxingStage.Home -> "home"
+    ChaoxingStage.Courses -> "courses"
+    ChaoxingStage.Notices -> "notices"
+    is ChaoxingStage.Course -> "course"
+    is ChaoxingStage.Work -> "work"
+    ChaoxingStage.Timetable -> "timetable"
+    ChaoxingStage.EveningCheck -> "evening"
 }
 
 @Composable
@@ -209,10 +233,15 @@ private fun LoginScreen(controller: ChaoxingController, onBack: () -> Unit) {
 private fun CourseScreen(controller: ChaoxingController, stage: ChaoxingStage.Course) {
     val course = stage.course
     val feed = rememberTaskFeed()
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .campusSharedBounds(CampusSharedKeys.chaoxingCourse(course.courseId, course.classId)),
     ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+        ) {
         item {
             CampusTopBar(
                 title = course.name,
@@ -338,6 +367,7 @@ private fun CourseScreen(controller: ChaoxingController, stage: ChaoxingStage.Co
                 modifier = Modifier.padding(top = 14.dp, start = 4.dp, end = 4.dp),
             )
         }
+    }
     }
 }
 

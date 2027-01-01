@@ -50,9 +50,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.campushub.core.designsystem.CampusCard
+import com.campushub.core.designsystem.CampusSharedKeys
 import com.campushub.core.designsystem.CampusTopBar
 import com.campushub.core.designsystem.LocalCampusStyle
 import com.campushub.core.designsystem.SectionHeader
+import com.campushub.core.designsystem.campusSharedBounds
 import com.campushub.service.chaoxing.protocol.ChaoxingCourse
 
 private const val ACCENT_COURSE = 0xFF3C7BF0
@@ -361,7 +363,9 @@ internal fun CoursesScreen(controller: ChaoxingController) {
 @Composable
 private fun CourseListCard(course: ChaoxingCourse, onClick: () -> Unit) {
     CampusCard(
-        modifier = Modifier.padding(vertical = 4.dp),
+        modifier = Modifier
+            .campusSharedBounds(CampusSharedKeys.chaoxingCourse(course.courseId, course.classId))
+            .padding(vertical = 4.dp),
         onClick = onClick,
     ) {
         Text(

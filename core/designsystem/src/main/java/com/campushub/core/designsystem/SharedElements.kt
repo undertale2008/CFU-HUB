@@ -20,6 +20,8 @@ private val LocalCampusAnimatedVisibilityScope = compositionLocalOf<AnimatedVisi
 object CampusSharedKeys {
     fun service(serviceId: String): String = "service:$serviceId"
     fun route(route: String): String = "route:$route"
+    fun chaoxingCourse(courseId: String, classId: String): String =
+        "chaoxing:course:$courseId:$classId"
 }
 
 /**
@@ -66,4 +68,20 @@ fun CampusSharedElementHost(
             content()
         }
     }
+}
+
+/**
+ * 内部二级页面切换（如学习通课程列表 → 课程详情）改用当前 AnimatedContentScope 的共享元素作用域。
+ * SharedTransitionScope 仍由外层 CampusSharedElementHost 提供。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun CampusSharedAnimatedVisibilityScope(
+    animatedScope: AnimatedVisibilityScope,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(
+        LocalCampusAnimatedVisibilityScope provides animatedScope,
+        content = content,
+    )
 }
