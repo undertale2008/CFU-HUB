@@ -1,12 +1,17 @@
 package com.campushub.core.designsystem
 
-// 最小过度滚动实现：只做阻尼平移和回弹，不缩放整页。
-// 思路与部分物理参数参考 NeriPlayer 的 AdvancedGlassOverscroll（GPL-3.0），
-// 去掉了玻璃/背景同步，避免把整套视觉系统搬进来。
-// https://github.com/cwuom/NeriPlayer
+// Adapted from mochi-compose's OffsetOverscrollEffect, which in turn adapts
+// Cresto / Glasense Overscroll by Kyant & Nevoit (Apache-2.0).
+// Source: https://github.com/feice11/mochi-compose
+// Original: https://github.com/Nevodev/Cresto
+// Kept: viewport-sized exponential rubber band, reverse drag by visible distance,
+// spring/fling handoff, isInProgress=false.
+// Removed: desktop wheel handling and pointer gesture gating not needed on phones.
 
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationState
-import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.AnimationVector
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateTo
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.LocalOverscrollFactory
@@ -14,331 +19,354 @@ import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.OverscrollFactory
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.MotionDurationScale
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
-import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.invalidatePlacement
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Velocity
-import androidx.compose.ui.unit.dp
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
-import kotlin.math.pow
-import kotlin.math.round
 import kotlin.math.sign
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 fun CampusOverscrollHost(content: @Composable () -> Unit) {
-    val density = LocalDensity.current
-    val factory = remember(density.density) {
-        CampusOverscrollFactory(with(density) { OVERSCROLL_RESISTANCE_SCALE_DP.dp.toPx() })
-    }
+    val animationScope = rememberCoroutineScope()
+    val factory = remember(animationScope) { CampusOverscrollFactory(animationScope) }
     CompositionLocalProvider(LocalOverscrollFactory provides factory, content = content)
 }
 
 private class CampusOverscrollFactory(
-    private val resistanceScalePx: Float,
+    private val animationScope: CoroutineScope,
 ) : OverscrollFactory {
     override fun createOverscrollEffect(): OverscrollEffect =
-        CampusOverscrollEffect(resistanceScalePx)
+        CampusOverscrollEffect(animationScope)
 
     override fun equals(other: Any?): Boolean =
-        other is CampusOverscrollFactory && other.resistanceScalePx == resistanceScalePx
+        other is CampusOverscrollFactory && other.animationScope === animationScope
 
-    override fun hashCode(): Int = resistanceScalePx.hashCode()
+    override fun hashCode(): Int = System.identityHashCode(animationScope)
 }
 
 private class CampusOverscrollEffect(
-    private val resistanceScalePx: Float,
+    private val animationScope: CoroutineScope,
 ) : OverscrollEffect {
-    private var offsetY = 0f
-        set(value) {
-            if (field != value) {
-                field = value
-                invalidatePlacement?.invoke()
+    private var offset by mutableStateOf(Offset.Zero)
+    private var viewport by mutableStateOf(Size.Zero)
+    private var axis by mutableStateOf(Axis.None)
+    private var springJob: Job? = null
+    private var flingToScrollOffset = Offset.Zero
+    private var invalidatePlacementCallback: (() -> Unit)? = null
+    private var userInputActive = false
+
+    /** The visual offset that is actually drawn, not the raw drag distance. */
+    private val visibleOffset: Offset
+        get() {
+            val distance = axisDistance()
+            if (distance <= 0f || !distance.isFinite()) return Offset.Zero
+            val value = computeOffset(offset.toFloat(), distance)
+            return (if (abs(value) < 0.05f) 0f else value).toOffset()
+        }
+
+    private val hasVisibleOffset by derivedStateOf { visibleOffset != Offset.Zero }
+
+    override val isInProgress: Boolean = false
+
+    override val node: Modifier.Node = object : Modifier.Node(), LayoutModifierNode {
+        // Offset changes are pushed through invalidatePlacement() below. Keeping this false
+        // avoids invalidating measurement on every spring frame.
+        override val shouldAutoInvalidate: Boolean = false
+
+        override fun onAttach() {
+            super.onAttach()
+            invalidatePlacementCallback = { invalidatePlacement() }
+        }
+
+        override fun onDetach() {
+            invalidatePlacementCallback = null
+            springJob?.cancel()
+            springJob = null
+            offset = Offset.Zero
+            flingToScrollOffset = Offset.Zero
+            super.onDetach()
+        }
+
+        override fun MeasureScope.measure(
+            measurable: Measurable,
+            constraints: Constraints,
+        ): MeasureResult {
+            val placeable = measurable.measure(constraints)
+            val nextViewport = Size(placeable.width.toFloat(), placeable.height.toFloat())
+            if (viewport != nextViewport) viewport = nextViewport
+            return layout(placeable.width, placeable.height) {
+                if (!hasVisibleOffset) {
+                    placeable.place(0, 0)
+                } else {
+                    val translated = visibleOffset
+                    placeable.placeWithLayer(0, 0) {
+                        translationX = translated.x
+                        translationY = translated.y
+                    }
+                }
             }
         }
-    private var rawDragY = 0f
-    private var animationJob: Job? = null
-    private var invalidatePlacement: (() -> Unit)? = null
-    private var launchAnimation: ((suspend CoroutineScope.() -> Unit) -> Job)? = null
-
-    override val isInProgress: Boolean
-        get() = abs(offsetY) > OFFSET_THRESHOLD_PX
-
-    override val node: DelegatableNode = CampusOverscrollNode(this)
+    }
 
     override fun applyToScroll(
         delta: Offset,
         source: NestedScrollSource,
         performScroll: (Offset) -> Offset,
     ): Offset {
-        if (source != NestedScrollSource.UserInput) return performScroll(delta)
-
-        animationJob?.cancel()
-
-        var scrollDeltaY = delta.y
-        var overscrollConsumedY = 0f
-        if (
-            abs(offsetY) > OFFSET_THRESHOLD_PX &&
-            delta.y != 0f &&
-            sign(delta.y) != sign(offsetY)
+        if (!delta.x.isFinite() || !delta.y.isFinite()) return Offset.Zero
+        if ((axis == Axis.None || (offset == Offset.Zero && flingToScrollOffset == Offset.Zero)) &&
+            delta != Offset.Zero
         ) {
-            val consumed = if (abs(offsetY) <= abs(delta.y)) -offsetY else delta.y
-            if (abs(offsetY) <= abs(delta.y)) {
-                resetOffset()
+            axis = if (abs(delta.y) >= abs(delta.x)) Axis.Vertical else Axis.Horizontal
+        }
+
+        val isUserInput = source == NestedScrollSource.UserInput
+        if (isUserInput) {
+            userInputActive = true
+            springJob?.cancel()
+            springJob = null
+        }
+
+        var unconsumed = delta + flingToScrollOffset
+        flingToScrollOffset = Offset.Zero
+
+        if (offset != Offset.Zero) {
+            unconsumed -= if (isUserInput) {
+                consumeOffsetByHand(unconsumed)
             } else {
-                offsetY += consumed
-                rawDragY = restoredDrag(offsetY)
+                consumeOffset(unconsumed)
             }
-            scrollDeltaY -= consumed
-            overscrollConsumedY = consumed
+            if (unconsumed == Offset.Zero) return delta
         }
 
-        val adjustedDelta = Offset(delta.x, scrollDeltaY)
-        val scrollConsumed = performScroll(adjustedDelta)
-        val unconsumedY = adjustedDelta.y - scrollConsumed.y
-        val overscrollDeltaY = if (abs(unconsumedY) > MIN_OVERSCROLL_DELTA_PX) {
-            applyDrag(unconsumedY)
-            unconsumedY
-        } else {
-            0f
+        unconsumed -= performScroll(unconsumed)
+        if (abs(unconsumed.x) < ScrollResidue && abs(unconsumed.y) < ScrollResidue) return delta
+
+        if (isUserInput) {
+            unconsumed -= consumeOffset(unconsumed)
         }
 
-        return Offset(
-            x = scrollConsumed.x,
-            y = overscrollConsumedY + scrollConsumed.y + overscrollDeltaY,
-        )
+        return delta - unconsumed
     }
 
     override suspend fun applyToFling(
         velocity: Velocity,
         performFling: suspend (Velocity) -> Velocity,
     ) {
-        animationJob?.cancel()
-
-        if (abs(offsetY) > OFFSET_THRESHOLD_PX) {
-            if (velocity.y != 0f && sign(velocity.y) != sign(offsetY)) {
-                handOffReverseFling(velocity, performFling)
-                return
-            }
-            // 手指离开时即使速度为 0，也立即开始回弹，不等 performFling 先跑完。
-            // 否则松手到弹簧开始之间会出现肉眼可见的停顿。
-            startReturnAnimation(velocity.y)
-            performFling(Velocity(velocity.x, 0f))
-            return
-        }
-
-        val consumed = performFling(velocity)
-        val remaining = velocity - consumed
-        startReturnAnimation(remaining.y / POST_FLING_ATTENUATION)
-    }
-
-    private suspend fun handOffReverseFling(
-        incoming: Velocity,
-        performFling: suspend (Velocity) -> Velocity,
-    ) = coroutineScope {
-        val release = async<Unit>(start = CoroutineStart.LAZY) {
-            var remainingVelocityY = 0f
-            withContext(ReverseFlingPhysicsDurationScale) {
-                val direction = sign(offsetY)
-                AnimationState(
-                    initialValue = offsetY,
-                    initialVelocity = incoming.y.coerceIn(
-                        -resistanceScalePx * MAX_INITIAL_VELOCITY_SCALE_MULTIPLIER,
-                        resistanceScalePx * MAX_INITIAL_VELOCITY_SCALE_MULTIPLIER,
-                    ),
-                ).animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = CRITICAL_DAMPING_RATIO,
-                        stiffness = springStiffness(returnPeriodSeconds(offsetY)),
-                        visibilityThreshold = OFFSET_THRESHOLD_PX,
-                    ),
-                ) {
-                    val crossedOrigin = isRunning && value * direction <= 0f
-                    val maxOffset = maxOffset()
-                    offsetY = if (direction > 0f) {
-                        value.coerceIn(0f, maxOffset)
-                    } else {
-                        value.coerceIn(-maxOffset, 0f)
-                    }
-                    rawDragY = restoredDrag(offsetY)
-                    if (crossedOrigin) {
-                        remainingVelocityY = if (this.velocity * incoming.y > 0f) this.velocity else 0f
-                        cancelAnimation()
-                    }
-                }
-            }
-            ensureActive()
-            resetOffset()
-            performFling(Velocity(incoming.x, remainingVelocityY))
-        }
-        animationJob = release
-        try {
-            release.start()
-            release.await()
-        } finally {
-            if (animationJob === release) animationJob = null
-        }
-    }
-
-    fun attach(
-        invalidatePlacement: () -> Unit,
-        launchAnimation: (suspend CoroutineScope.() -> Unit) -> Job,
-    ) {
-        this.invalidatePlacement = invalidatePlacement
-        this.launchAnimation = launchAnimation
-    }
-
-    fun currentOffsetY(): Float = offsetY
-
-    fun detach() {
-        animationJob?.cancel()
-        animationJob = null
-        resetOffset()
-        invalidatePlacement = null
-        launchAnimation = null
-    }
-
-    private fun applyDrag(delta: Float) {
-        rawDragY = (rawDragY + delta).coerceIn(-maxRawDrag(), maxRawDrag())
-        offsetY = dampedOffset(rawDragY)
-    }
-
-    private fun startReturnAnimation(initialVelocity: Float = 0f) {
-        if (abs(offsetY) <= OFFSET_THRESHOLD_PX && initialVelocity == 0f) {
-            resetOffset()
-            return
-        }
-        val launch = launchAnimation ?: return
-        animationJob?.cancel()
-        val returnDirection = sign(if (offsetY != 0f) offsetY else initialVelocity)
-        animationJob = launch {
-            animate(
-                initialValue = offsetY,
-                targetValue = 0f,
-                initialVelocity = initialVelocity.coerceIn(
-                    -resistanceScalePx * MAX_INITIAL_VELOCITY_SCALE_MULTIPLIER,
-                    resistanceScalePx * MAX_INITIAL_VELOCITY_SCALE_MULTIPLIER,
-                ),
-                animationSpec = spring(
-                    dampingRatio = CRITICAL_DAMPING_RATIO,
-                    stiffness = springStiffness(returnPeriodSeconds(offsetY)),
-                    visibilityThreshold = OFFSET_THRESHOLD_PX,
-                ),
-            ) { value, _ ->
-                val maxOffset = maxOffset()
-                offsetY = if (returnDirection > 0f) {
-                    value.coerceIn(0f, maxOffset)
-                } else {
-                    value.coerceIn(-maxOffset, 0f)
-                }
-                rawDragY = restoredDrag(offsetY)
-            }
-            resetOffset()
-        }
-    }
-
-    private fun resetOffset() {
-        offsetY = 0f
-        rawDragY = 0f
-    }
-
-    private fun dampedOffset(raw: Float): Float {
-        if (raw == 0f || resistanceScalePx <= 0f) return 0f
-        val normalized = abs(raw) / resistanceScalePx
-        val maxOffset = maxOffset()
-        return sign(raw) * maxOffset * (1f - exp(-normalized))
-    }
-
-    private fun restoredDrag(offset: Float): Float {
-        if (offset == 0f || resistanceScalePx <= 0f) return 0f
-        val maxOffset = maxOffset()
-        val normalized = (abs(offset) / maxOffset).coerceIn(0f, 1f - INVERSE_EPSILON)
-        return sign(offset) * -resistanceScalePx * ln(1f - normalized)
-    }
-
-    private fun maxOffset(): Float =
-        (resistanceScalePx * MAX_OVERSCROLL_OFFSET_RATIO).coerceAtLeast(0f)
-
-    private fun maxRawDrag(): Float =
-        if (resistanceScalePx <= 0f) 0f else resistanceScalePx * -ln(INVERSE_EPSILON)
-
-    private fun returnPeriodSeconds(offset: Float): Float {
-        if (resistanceScalePx <= 0f) return MIN_RETURN_SPRING_PERIOD_SECONDS
-        val progress = (abs(offset) / maxOffset()).coerceIn(0f, 1f)
-        return MIN_RETURN_SPRING_PERIOD_SECONDS +
-            (MAX_RETURN_SPRING_PERIOD_SECONDS - MIN_RETURN_SPRING_PERIOD_SECONDS) * progress
-    }
-
-    private fun springStiffness(periodSeconds: Float): Float =
-        ((2.0 * PI) / periodSeconds).pow(2.0).toFloat()
-}
-
-private class CampusOverscrollNode(
-    private val effect: CampusOverscrollEffect,
-) : Modifier.Node(), LayoutModifierNode {
-    override fun onAttach() {
-        super.onAttach()
-        effect.attach(
-            invalidatePlacement = { invalidatePlacement() },
-            launchAnimation = { block -> coroutineScope.launch(block = block) },
+        userInputActive = false
+        springJob?.cancel()
+        springJob = null
+        val safeVelocity = Velocity(
+            if (velocity.x.isFinite()) velocity.x else 0f,
+            if (velocity.y.isFinite()) velocity.y else 0f,
         )
-    }
 
-    override fun onDetach() {
-        effect.detach()
-        super.onDetach()
-    }
-
-    override fun MeasureScope.measure(
-        measurable: Measurable,
-        constraints: Constraints,
-    ): MeasureResult {
-        val placeable = measurable.measure(constraints)
-        return layout(placeable.width, placeable.height) {
-            val offsetY = effect.currentOffsetY()
-            if (offsetY == 0f) {
-                placeable.place(0, 0)
-            } else {
-                placeable.placeWithLayer(0, 0) {
-                    translationY = round(offsetY).toFloat()
+        try {
+            if ((axis == Axis.None || offset == Offset.Zero) && safeVelocity != Velocity.Zero) {
+                axis = if (abs(safeVelocity.y) >= abs(safeVelocity.x)) {
+                    Axis.Vertical
+                } else {
+                    Axis.Horizontal
                 }
+            }
+
+            var unconsumed = safeVelocity
+
+            if (offset != Offset.Zero) {
+                val startOffset = offset.toFloat()
+                val initialVelocity = safeVelocity.toFloat()
+                val handOffOnZeroCross = initialVelocity * startOffset < 0f
+                val settleJob = CoroutineScope(currentCoroutineContext()).launch {
+                    if (handOffOnZeroCross) {
+                        AnimationState(startOffset, initialVelocity)
+                            .animateTo(0f, animationSpec()) {
+                                unconsumed = unconsumed.copyWith(this.velocity)
+                                var unconsumedOffset = value.toOffset() - offset
+                                unconsumedOffset -= consumeOffset(unconsumedOffset)
+                                if (offset.toFloat() == 0f) {
+                                    flingToScrollOffset = unconsumedOffset
+                                    cancelAnimation()
+                                }
+                            }
+                    } else {
+                        unconsumed = unconsumed.copyWith(0f)
+                        AnimationState(startOffset, initialVelocity)
+                            .animateTo(0f, animationSpec()) {
+                                updateOffset(offset.copyWith(value))
+                            }
+                    }
+                    if (abs(offset.toFloat()) < 0.5f) updateOffset(offset.copyWith(0f))
+                }
+                springJob = settleJob
+                settleJob.join()
+                if (springJob === settleJob) springJob = null
+                if (offset.toFloat() != 0f) unconsumed = unconsumed.copyWith(0f)
+            }
+
+            unconsumed -= performFling(unconsumed)
+            if (userInputActive) return
+
+            val remainingVelocity = unconsumed.toFloat().let { if (it.isFinite()) it else 0f }
+            if (remainingVelocity != 0f) {
+                val bounceJob = CoroutineScope(currentCoroutineContext()).launch {
+                    if (offset.toFloat() == 0f) {
+                        updateOffset(
+                            animationSpec().vectorize(Float.VectorConverter).getValueFromNanos(
+                                FrameTimeNanos,
+                                AnimationVector(0f),
+                                AnimationVector(0f),
+                                AnimationVector(remainingVelocity),
+                            ).value.toOffset(),
+                        )
+                    }
+                    AnimationState(offset.toFloat(), remainingVelocity)
+                        .animateTo(0f, animationSpec()) {
+                            updateOffset(offset.copyWith(value))
+                        }
+                    if (abs(offset.toFloat()) < 0.5f) updateOffset(offset.copyWith(0f))
+                }
+                springJob = bounceJob
+                bounceJob.join()
+                if (springJob === bounceJob) springJob = null
+            }
+        } finally {
+            flingToScrollOffset = Offset.Zero
+            if (offset != Offset.Zero && !userInputActive && springJob?.isActive != true) {
+                val recoverJob = animationScope.launch {
+                    val start = offset.toFloat()
+                    if (start != 0f && start.isFinite()) {
+                        AnimationState(start, 0f).animateTo(0f, animationSpec()) {
+                            updateOffset(offset.copyWith(value))
+                        }
+                    }
+                    updateOffset(offset.copyWith(0f))
+                }
+                springJob = recoverJob
             }
         }
     }
-}
 
-private object ReverseFlingPhysicsDurationScale : MotionDurationScale {
-    override val scaleFactor: Float = 1f
-}
+    private fun updateOffset(value: Offset) {
+        if (offset == value) return
+        offset = value
+        invalidatePlacementCallback?.invoke()
+    }
 
-private const val OVERSCROLL_RESISTANCE_SCALE_DP = 108f
-private const val OFFSET_THRESHOLD_PX = 1f
-private const val MIN_OVERSCROLL_DELTA_PX = 0.5f
-private const val CRITICAL_DAMPING_RATIO = 1f
-private const val MIN_RETURN_SPRING_PERIOD_SECONDS = 0.44f
-private const val MAX_RETURN_SPRING_PERIOD_SECONDS = 0.62f
-private const val MAX_INITIAL_VELOCITY_SCALE_MULTIPLIER = 18f
-private const val POST_FLING_ATTENUATION = 1.53333f
-private const val MAX_OVERSCROLL_OFFSET_RATIO = 0.66f
-private const val INVERSE_EPSILON = 0.0001f
+    /**
+     * Reverse drag is consumed in visible pixels, not raw pixels. Raw offset has no upper
+     * bound while the visible offset is saturated, so consuming raw would make the content
+     * stay stuck at the edge until all accumulated drag is paid back.
+     */
+    private fun consumeOffsetByHand(delta: Offset): Offset {
+        val old = offset.toFloat()
+        val d = delta.toFloat()
+        val distance = axisDistance()
+        val fraction = MaxFraction
+        if (old == 0f || d == 0f || d.sign == old.sign ||
+            distance <= 0f || !distance.isFinite() || fraction <= 0f
+        ) {
+            return consumeOffset(delta)
+        }
+        val shown = computeOffset(old, distance)
+        val next = shown + d
+        if (next == 0f || next.sign != shown.sign) {
+            updateOffset(offset.copyWith(0f))
+            return (-shown).toOffset()
+        }
+        updateOffset(offset.copyWith(rawOffset(next, distance, fraction)))
+        return d.toOffset()
+    }
+
+    private fun computeOffset(overscrollDistance: Float, maxDistance: Float): Float {
+        val progress =
+            (1f - exp(-abs(overscrollDistance / maxDistance * MaxFraction))) * overscrollDistance.sign
+        return progress * maxDistance
+    }
+
+    private fun rawOffset(shown: Float, distance: Float, fraction: Float): Float =
+        -distance / fraction * ln(1f - (abs(shown) / distance).coerceAtMost(0.999f)) * shown.sign
+
+    private fun consumeOffset(delta: Offset): Offset {
+        val oldOffset = offset.toFloat()
+        val d = delta.toFloat()
+        val consumed =
+            if (oldOffset == 0f || (oldOffset + d).sign == oldOffset.sign) {
+                d
+            } else {
+                -oldOffset
+            }
+        updateOffset(offset.copyWith(oldOffset + consumed))
+        return consumed.toOffset()
+    }
+
+    private fun axisDistance(): Float = when (axis) {
+        Axis.Horizontal -> viewport.width
+        Axis.Vertical -> viewport.height
+        Axis.None -> 0f
+    }
+
+    private fun animationSpec(): AnimationSpec<Float> =
+        spring(dampingRatio = 1f, stiffness = 150f, visibilityThreshold = 0.5f)
+
+    private fun Offset.toFloat(): Float = when (axis) {
+        Axis.Vertical -> y
+        Axis.Horizontal -> x
+        Axis.None -> 0f
+    }
+
+    private fun Velocity.toFloat(): Float = when (axis) {
+        Axis.Vertical -> y
+        Axis.Horizontal -> x
+        Axis.None -> 0f
+    }
+
+    private fun Float.toOffset(): Offset = when (axis) {
+        Axis.Vertical -> Offset(0f, this)
+        Axis.Horizontal -> Offset(this, 0f)
+        Axis.None -> Offset.Zero
+    }
+
+    private fun Offset.copyWith(value: Float): Offset = when (axis) {
+        Axis.Vertical -> copy(y = value)
+        Axis.Horizontal -> copy(x = value)
+        Axis.None -> this
+    }
+
+    private fun Velocity.copyWith(value: Float): Velocity = when (axis) {
+        Axis.Vertical -> copy(y = value)
+        Axis.Horizontal -> copy(x = value)
+        Axis.None -> this
+    }
+
+    private enum class Axis {
+        None,
+        Vertical,
+        Horizontal,
+    }
+
+    private companion object {
+        const val ScrollResidue = 0.01f
+        const val MaxFraction = 0.65f
+        const val FrameTimeNanos = 1_000_000_000L / 120L
+    }
+}

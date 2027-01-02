@@ -2,7 +2,7 @@
 
 > 数据来源：2027-01-02 的 v10 测试模式导出日志（真机 Android 16，120Hz，动画倍率 1.0，省电模式关闭）。日志文件含账号/Cookie 等信息，不提交仓库。
 > 采集方式：测试模式中的 `FrameMetricsLogger`。每 2 秒输出 `[fps]` 汇总；卡顿帧输出 `[jank]` 及 `total/input/anim/layout/draw/sync/gpu/swap/cmd` 分项；另记录当前路由、刷新率、省电模式等。
-> 2027-01-02：v11 已按本记录修复并构建；v11 复测日志不再出现主线程阻塞和跳帧。v12 针对剩余弹簧回弹停顿继续调整。
+> 2027-01-02：v11 已按本记录修复并构建；v11 复测日志不再出现主线程阻塞和跳帧。v12 的松手立即回弹/高刷新率反馈仍不满意，v13 改为移植 Mochi/Cresto 的成熟过度滚动实现，过程见 `docs/design/overscroll-research.md`。
 
 ## 1. 结论摘要
 
@@ -44,10 +44,18 @@
 - `[fps]` 汇总：平均帧耗时 3.5～4.7ms，p95 4.7～8.4ms，个别窗口 max 13～16ms，每 2 秒 jank 0～1 次。v10 中 180～382ms 的路由切换长帧已不再出现。
 - 因此“切页面卡”和“主线程登录态读取”这一层已明显改善；用户反馈的剩余问题集中在“拉到顶/底后稍顿再弹回”，它不再是长帧或主线程阻塞，而是过度滚动自身的释放/回弹时机与刷新率。
 
-### 2.5 v12 已实现的过度滚动改动（待真机验证）
+### 2.5 v12（仍不满意）
 - 过度滚动释放时即使 `velocity.y == 0` 也立即启动回弹，不再等待 `performFling` 结束；反向 fling 仍走反向交接。
 - `MainActivity.onResume` 请求屏幕支持的最高刷新率（`preferredRefreshRate = max`、`preferredDisplayModeId = 0`），与 NeriPlayer 默认的高刷新率取向一致；测试模式启动日志会记录 `preferred=xxHz`。
-- v12 已构建，`testDebugUnitTest` / `:app:lintDebug` 通过；如果仍有停顿，下一步给过度滚动增加松开/回弹时间戳日志，区分是“等待 fling”还是弹簧曲线本身。
+- v12 已构建并触达用户，但用户反馈仍有“拉到顶/底时顿一下再弹回”。10:48 的日志导出没有 v12 新会话（仍是 09:52 的 v11 日志），因此不能再靠已有帧数据归因。
+
+### 2.6 v13 改用 Mochi/Cresto 实现
+- 用户要求“看看别人怎么做的”。调研对比了 NeriPlayer、Mochi-compose/Cresto 和 RikkaHub 的做法，详见 `docs/design/overscroll-research.md`。
+- v13 把过度滚动核心替换为 Mochi-compose/Cresto 的 `OffsetOverscrollEffect`：视口尺寸指数阻力、按可见位移回拉、弹簧/惯性交接、`isInProgress = false`。
+- 解决了旧实现的两个具体手感问题：
+  - 旧实现按累积 raw 位移回拉；raw 已经饱和时手指要先把多余部分还完，画面才会动，看起来像卡在边缘。
+  - 回弹期间 `isInProgress` 保持 true；Mochi 的实现一直为 false，新的点按和滚动不被拦截。
+- 保留 v12 的最高刷新率请求；帧采集启动行继续记录 `preferred=xxHz`。
 
 ## 3. v11 已做的修复
 
@@ -57,6 +65,7 @@
 - `CampusOverscroll` 改为 `placeWithLayer`，并全局提供给四个主 tab 及其子页面。
 - Me 的二级页面（外观/小组件/备份/关于/法律声明）接入方向性水平滑动，返回时反向滑动。
 - `FrameMetricsLogger` 增加 vsync 去重、降低明细日志频率；新增 `MainThreadBlockLogger`，在测试模式下对超过 150ms 的主线程阻塞抓取主线程堆栈。
+- 注意：上面的自定义过度滚动在 v13 已被 Mochi/Cresto 实现替换。
 
 ## 4. 下一轮验证标准
 
@@ -65,3 +74,4 @@
 3. 日志中 `tmall restore` 数量应从每路由一次降到每次进程首次（或明显减少）。
 4. 若仍有 >150ms 帧，查看 `CFU-Block` 的主线程堆栈，确认剩余阻塞来源。
 5. 需要单独关注 GPU：若主线程阻塞修掉后仍是 GPU 7～9ms，下一步优化背景的多个全屏径向渐变绘制（缓存为位图或减少渐变层）。
+6. v13 后如果过度滚动仍顿，测试模式日志需要确认启动行出现 `preferred=120.00Hz`，并对比 `[fps]` / `CFU-Block`；再考虑为过度滚动的回弹加时间戳日志或调整 spring 参数。
