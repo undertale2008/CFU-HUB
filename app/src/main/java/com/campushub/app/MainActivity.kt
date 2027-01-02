@@ -1,7 +1,10 @@
 package com.campushub.app
 
 import android.app.Activity
+import android.content.Context
+import android.hardware.display.DisplayManager
 import android.os.Bundle
+import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -58,9 +61,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        applyPreferredHighRefreshRate()
+    }
+
     override fun onStop() {
         returning = !isChangingConfigurations
         super.onStop()
+    }
+
+    /**
+     * 参考 NeriPlayer 的窗口刷新率策略：优先请求当前屏幕支持的最高刷新率。
+     * 窗口偏好只是给系统的建议，最终仍可能受系统刷新率/省电策略影响。
+     */
+    private fun applyPreferredHighRefreshRate() {
+        val display = window.decorView.display
+            ?: (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                ?.getDisplay(Display.DEFAULT_DISPLAY)
+            ?: return
+        val maxRate = display.supportedModes.maxOfOrNull { it.refreshRate }
+            ?.takeIf { it > 0f }
+            ?: return
+        val attributes = window.attributes
+        if (attributes.preferredRefreshRate == maxRate &&
+            attributes.preferredDisplayModeId == 0
+        ) {
+            return
+        }
+        attributes.preferredRefreshRate = maxRate
+        attributes.preferredDisplayModeId = 0
+        window.attributes = attributes
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

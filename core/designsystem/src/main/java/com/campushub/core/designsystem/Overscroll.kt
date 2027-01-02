@@ -135,22 +135,21 @@ private class CampusOverscrollEffect(
     ) {
         animationJob?.cancel()
 
-        var flingVelocity = velocity
-        val hadActiveOverscroll = abs(offsetY) > OFFSET_THRESHOLD_PX && velocity.y != 0f
-        if (hadActiveOverscroll && sign(velocity.y) != sign(offsetY)) {
-            handOffReverseFling(velocity, performFling)
+        if (abs(offsetY) > OFFSET_THRESHOLD_PX) {
+            if (velocity.y != 0f && sign(velocity.y) != sign(offsetY)) {
+                handOffReverseFling(velocity, performFling)
+                return
+            }
+            // 手指离开时即使速度为 0，也立即开始回弹，不等 performFling 先跑完。
+            // 否则松手到弹簧开始之间会出现肉眼可见的停顿。
+            startReturnAnimation(velocity.y)
+            performFling(Velocity(velocity.x, 0f))
             return
         }
-        if (hadActiveOverscroll) {
-            startReturnAnimation(velocity.y)
-            flingVelocity = Velocity(velocity.x, 0f)
-        }
 
-        val consumed = performFling(flingVelocity)
-        val remaining = flingVelocity - consumed
-        if (!hadActiveOverscroll) {
-            startReturnAnimation(remaining.y / POST_FLING_ATTENUATION)
-        }
+        val consumed = performFling(velocity)
+        val remaining = velocity - consumed
+        startReturnAnimation(remaining.y / POST_FLING_ATTENUATION)
     }
 
     private suspend fun handOffReverseFling(

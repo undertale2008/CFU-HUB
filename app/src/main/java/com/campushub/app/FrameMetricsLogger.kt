@@ -58,6 +58,7 @@ object FrameMetricsLogger {
     fun start(activity: Activity) {
         if (active.get()) return
         val refreshRate = refreshRate(activity)
+        val preferredRate = activity.window.attributes.preferredRefreshRate
         val intervalNs = (1_000_000_000.0 / refreshRate).toLong().coerceAtLeast(1L)
         val newThread = HandlerThread("cfu-frame-metrics").apply { start() }
         val newHandler = Handler(newThread.looper)
@@ -91,12 +92,13 @@ object FrameMetricsLogger {
             TAG,
             String.format(
                 Locale.US,
-                "[start] version=%s(%d) sdk=%d device=%s refresh=%.2fHz interval=%.2fms screen=%s animatorScale=%.2f powerSave=%s lowRam=%s",
+                "[start] version=%s(%d) sdk=%d device=%s refresh=%.2fHz preferred=%.2fHz interval=%.2fms screen=%s animatorScale=%.2f powerSave=%s lowRam=%s",
                 BuildConfig.VERSION_NAME,
                 BuildConfig.VERSION_CODE,
                 Build.VERSION.SDK_INT,
                 Build.MODEL,
                 refreshRate,
+                preferredRate,
                 intervalNs / 1_000_000.0,
                 currentScreen,
                 animatorScale,

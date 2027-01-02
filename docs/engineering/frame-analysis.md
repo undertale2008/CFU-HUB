@@ -2,7 +2,7 @@
 
 > 数据来源：2027-01-02 的 v10 测试模式导出日志（真机 Android 16，120Hz，动画倍率 1.0，省电模式关闭）。日志文件含账号/Cookie 等信息，不提交仓库。
 > 采集方式：测试模式中的 `FrameMetricsLogger`。每 2 秒输出 `[fps]` 汇总；卡顿帧输出 `[jank]` 及 `total/input/anim/layout/draw/sync/gpu/swap/cmd` 分项；另记录当前路由、刷新率、省电模式等。
-> 2027-01-02：v11 已按本记录修复并构建，`testDebugUnitTest` / `:app:lintDebug` 通过；真机复测待用户安装后执行。
+> 2027-01-02：v11 已按本记录修复并构建；v11 复测日志不再出现主线程阻塞和跳帧。v12 针对剩余弹簧回弹停顿继续调整。
 
 ## 1. 结论摘要
 
@@ -38,6 +38,16 @@
 
 - 在 Me 页面、无省电且动画倍率为 1 的条件下，FrameMetrics 常见 total 12～14ms、GPU 7～9ms；120Hz 预算 8.33ms。
 - 自定义 `CampusOverscroll` 的位移原先通过普通 `place` 翻译整个滚动内容；改为 `placeWithLayer { translationY = ... }`，并扩大到四个主 tab（实际为全局提供）以减少逐帧重绘。
+
+### 2.4 v11 复测（09:52 会话）
+- 19 秒会话，120Hz，无省电；`CFU-Block` 只有 start、没有主线程阻塞记录；`Choreographer: Skipped` 为 0；Tmall restore 为 0。
+- `[fps]` 汇总：平均帧耗时 3.5～4.7ms，p95 4.7～8.4ms，个别窗口 max 13～16ms，每 2 秒 jank 0～1 次。v10 中 180～382ms 的路由切换长帧已不再出现。
+- 因此“切页面卡”和“主线程登录态读取”这一层已明显改善；用户反馈的剩余问题集中在“拉到顶/底后稍顿再弹回”，它不再是长帧或主线程阻塞，而是过度滚动自身的释放/回弹时机与刷新率。
+
+### 2.5 v12 已实现的过度滚动改动（待真机验证）
+- 过度滚动释放时即使 `velocity.y == 0` 也立即启动回弹，不再等待 `performFling` 结束；反向 fling 仍走反向交接。
+- `MainActivity.onResume` 请求屏幕支持的最高刷新率（`preferredRefreshRate = max`、`preferredDisplayModeId = 0`），与 NeriPlayer 默认的高刷新率取向一致；测试模式启动日志会记录 `preferred=xxHz`。
+- v12 已构建，`testDebugUnitTest` / `:app:lintDebug` 通过；如果仍有停顿，下一步给过度滚动增加松开/回弹时间戳日志，区分是“等待 fling”还是弹簧曲线本身。
 
 ## 3. v11 已做的修复
 
