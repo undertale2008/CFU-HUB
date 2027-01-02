@@ -151,12 +151,13 @@ class ChaoxingSessionStore(private val credentials: CredentialStore) {
             val fid = obj.str("fid").orEmpty()
             val school = obj.str("schoolName").orEmpty()
             val photo = obj.str("photoUrl").orEmpty()
+            val studentNo = obj.str("studentNo").orEmpty()
             val units = (obj["units"] as? JsonArray)?.mapNotNull { element ->
                 val unit = element as? JsonObject ?: return@mapNotNull null
                 val unitFid = unit.str("fid") ?: return@mapNotNull null
                 ChaoxingUnit(fid = unitFid, name = unit.str("name").orEmpty())
             }.orEmpty()
-            ChaoxingAccount(uid, puid, name, fid, school, photo, units)
+            ChaoxingAccount(uid, puid, name, fid, school, photo, units, studentNo)
         } catch (_: Exception) {
             null
         }
@@ -193,6 +194,7 @@ class ChaoxingSessionStore(private val credentials: CredentialStore) {
         put("fid", account.fid)
         put("schoolName", account.schoolName)
         put("photoUrl", account.photoUrl)
+        put("studentNo", account.studentNo)
         put(
             "units",
             buildJsonArray {

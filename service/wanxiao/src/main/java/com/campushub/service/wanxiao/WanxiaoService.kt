@@ -1,11 +1,14 @@
 package com.campushub.service.wanxiao
 
+import com.campushub.core.common.CampusResult
 import com.campushub.core.data.CredentialStore
 import com.campushub.service.contract.CampusService
 import com.campushub.service.contract.Capability
 import com.campushub.service.contract.Readiness
 import com.campushub.service.contract.ServiceDescriptor
+import com.campushub.service.contract.SessionCheck
 import com.campushub.service.contract.SessionState
+import com.campushub.service.contract.toSessionCheck
 import com.campushub.service.wanxiao.protocol.WanxiaoClient
 import org.koin.dsl.module
 
@@ -39,6 +42,16 @@ class WanxiaoService(private val client: WanxiaoClient) : CampusService {
                 onSuccess = { if (it != null) SessionState.ACTIVE else SessionState.LOGIN_REQUIRED },
                 onFailure = { SessionState.LOGIN_REQUIRED },
             )
+
+    override suspend fun checkSession(): SessionCheck {
+        val local = sessionState()
+        if (local != SessionState.ACTIVE) return SessionCheck(local)
+        return when (val result = runCatching { client.cardInfo(force = true) }.getOrNull()) {
+            is CampusResult.Success -> SessionCheck(SessionState.ACTIVE)
+            is CampusResult.Failure -> result.message.toSessionCheck(local)
+            null -> SessionCheck(local, "登录态检测失败：网络异常")
+        }
+    }
 
     override suspend fun logout() {
         runCatching { client.logout() }

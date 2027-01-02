@@ -350,6 +350,29 @@ class ChaoxingController(
         }
     }
 
+    /** 从服务端刷新账号资料（学号/头像等），供“我的”页学习通卡片使用。 */
+    fun refreshAccountProfile() {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { client.fetchAccount() }.getOrNull()
+            } ?: return@launch
+            if (result is CampusResult.Success) {
+                account = result.data
+                if (stage == ChaoxingStage.Boot) stage = ChaoxingStage.Home
+            }
+        }
+    }
+
+    /** 一键登录态检测已经刷新过客户端账号后，把新资料同步到界面状态。 */
+    fun syncAccountFromStorage() {
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { client.restoreSession() }.getOrNull()
+            }
+            if (saved != null) account = saved
+        }
+    }
+
     fun login(uname: String, password: String) {
         if (loginBusy) return
         loginError = null

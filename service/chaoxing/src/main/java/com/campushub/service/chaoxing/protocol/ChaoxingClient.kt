@@ -1436,6 +1436,8 @@ class ChaoxingClient(
         }
         val fid = info.str("fid").orEmpty()
         val schoolName = info.str("schoolname") ?: ""
+        // 资料接口没有单独的学号字段时，uname/loginName 是学习通登录名（多数学校即学号/工号）。
+        val studentNo = ChaoxingParsing.parseAccountStudentNo(info)
         val units = buildList {
             if (fid.isNotBlank()) add(ChaoxingUnit(fid = fid, name = schoolName))
             (info["unitConfigInfos"] as? JsonArray)?.forEach { unit ->
@@ -1455,6 +1457,7 @@ class ChaoxingClient(
                 schoolName = schoolName,
                 photoUrl = info.str("pic").orEmpty().replace("http://", "https://"),
                 units = units,
+                studentNo = studentNo,
             ),
         )
     }

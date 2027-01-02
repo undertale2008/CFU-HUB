@@ -1,6 +1,9 @@
 package com.campushub.feature.me
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -43,6 +47,9 @@ import com.campushub.core.designsystem.StateTag
 import com.campushub.core.designsystem.StateTone
 import com.campushub.service.contract.CampusService
 import com.campushub.service.contract.SessionState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -71,8 +78,8 @@ private fun actionLabel(state: SessionState): String = when (state) {
 
 /**
  * 「我的」一级页（参考不高山上 profile_page 的结构）：
- * 1. 顶部默认主账号卡「学习通」（登录状态 / 打开 / 退出）；
- * 2. 其他服务的登录态仍保留在一级页；
+ * 1. 顶部默认主账号卡「学习通」（登录状态 / 学号复制 / 打开 / 退出）；
+ * 2. 一键检测所有服务登录态，其他服务的登录态仍保留在一级页；
  * 3. 外观、桌面小组件、备份与恢复、关于收进二级页面。
  */
 @Composable
@@ -80,6 +87,11 @@ fun MeScreen(
     services: List<CampusService>,
     sessionStates: Map<String, SessionState>,
     chaoxingName: String?,
+    chaoxingStudentNo: String? = null,
+    sessionCheckInProgress: Boolean = false,
+    lastSessionCheckAt: Long? = null,
+    sessionCheckNotes: Map<String, String> = emptyMap(),
+    onCheckSessions: () -> Unit = {},
     onOpenService: (String) -> Unit,
     onLogout: (String) -> Unit,
     onOpenAppearance: () -> Unit,
@@ -133,9 +145,22 @@ fun MeScreen(
                 PrimaryAccountCard(
                     state = chaoxingState,
                     accountName = chaoxingName,
+                    studentNo = chaoxingStudentNo,
                     onOpen = { onOpenService("chaoxing") },
                     onLogout = { onLogout("chaoxing") },
                     modifier = Modifier.padding(horizontal = CampusSpacing.page, vertical = 8.dp),
+                )
+            }
+
+            item(key = "session-check") {
+                SessionCheckCard(
+                    services = services,
+                    sessionStates = sessionStates,
+                    checking = sessionCheckInProgress,
+                    lastCheckedAt = lastSessionCheckAt,
+                    notes = sessionCheckNotes,
+                    onCheck = onCheckSessions,
+                    modifier = Modifier.padding(horizontal = CampusSpacing.page, vertical = 4.dp),
                 )
             }
 
@@ -285,15 +310,113 @@ fun MeScreen(
     }
 }
 
+/** 一键检测所有服务登录态：不改变原有逐项列表，只提供主动校验和汇总。 */
+@Composable
+private fun SessionCheckCard(
+    services: List<CampusService>,
+    sessionStates: Map<String, SessionState>,
+    checking: Boolean,
+    lastCheckedAt: Long?,
+    notes: Map<String, String>,
+    onCheck: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val states = services.map { sessionStates[it.descriptor.id] ?: SessionState.NOT_CONFIGURED }
+    val active = states.count { it == SessionState.ACTIVE }
+    val loginRequired = states.count { it == SessionState.LOGIN_REQUIRED }
+    val expired = states.count { it == SessionState.EXPIRED }
+    val notConfigured = states.count { it == SessionState.NOT_CONFIGURED }
+    val names = remember(services) { services.associate { it.descriptor.id to it.descriptor.name } }
+    val noteLines = remember(notes, names) {
+        notes.mapNotNull { (id, message) ->
+            names[id]?.let { name ->
+                val firstLine = message.lineSequence().firstOrNull().orEmpty().take(110)
+                "$name：$firstLine"
+            }
+        }
+    }
+    val summary = "已登录 $active · 待登录 $loginRequired · 过期 $expired · 未接入 $notConfigured"
+    val status = when {
+        checking -> "正在向各服务确认…"
+        lastCheckedAt != null -> "上次检测 ${formatSessionCheckTime(lastCheckedAt)} · $summary"
+        else -> "尚未检测 · $summary"
+    }
+
+    CampusCard(modifier = modifier, contentPadding = PaddingValues(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "登录态检测",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "确认所有服务当前是否仍然登录",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(
+                onClick = onCheck,
+                enabled = !checking,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                if (checking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.width(15.dp).height(15.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("检测中")
+                } else {
+                    Text("一键检测")
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = status,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (noteLines.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            noteLines.take(4).forEach { line ->
+                Text(
+                    text = "· $line",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (noteLines.size > 4) {
+                Text(
+                    text = "· 另有 ${noteLines.size - 4} 项未能确认",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private fun formatSessionCheckTime(millis: Long): String =
+    runCatching {
+        SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
+    }.getOrDefault("")
+
 /** 顶部默认主账号卡：学习通（参考不高山上 LoginStatusCard：大头像 + 状态 + 操作） */
 @Composable
 private fun PrimaryAccountCard(
     state: SessionState,
     accountName: String?,
+    studentNo: String?,
     onOpen: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     CampusCard(modifier = modifier, contentPadding = PaddingValues(18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             GlyphBadge(glyph = "学", accentArgb = 0xFFE8633F, size = 56.dp, fontSize = 22)
@@ -319,6 +442,39 @@ private fun PrimaryAccountCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (state == SessionState.ACTIVE) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    if (!studentNo.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .clickable {
+                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("学号", studentNo))
+                                    Toast.makeText(context, "已复制学号", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "学号：$studentNo",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "点击复制",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "学号未获取，点下方“一键检测”",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
         Spacer(modifier = Modifier.height(12.dp))

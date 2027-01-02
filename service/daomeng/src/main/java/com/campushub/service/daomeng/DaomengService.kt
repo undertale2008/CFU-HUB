@@ -5,6 +5,7 @@ import com.campushub.service.contract.CampusService
 import com.campushub.service.contract.Capability
 import com.campushub.service.contract.Readiness
 import com.campushub.service.contract.ServiceDescriptor
+import com.campushub.service.contract.SessionCheck
 import com.campushub.service.contract.SessionState
 import com.campushub.service.daomeng.protocol.DaomengClient
 import com.campushub.service.daomeng.protocol.DaomengWebClient
@@ -44,6 +45,17 @@ class DaomengService(private val webClient: DaomengWebClient) : CampusService {
                 onSuccess = { if (it) SessionState.ACTIVE else SessionState.LOGIN_REQUIRED },
                 onFailure = { SessionState.LOGIN_REQUIRED },
             )
+
+    override suspend fun checkSession(): SessionCheck {
+        val local = sessionState()
+        if (local != SessionState.ACTIVE) return SessionCheck(local)
+        val saved = runCatching { webClient.restore() }.getOrNull()
+        return if (saved != null) {
+            SessionCheck(SessionState.ACTIVE)
+        } else {
+            SessionCheck(SessionState.EXPIRED, "到梦空间登录态已失效或暂时无法校验，请重新扫码登录")
+        }
+    }
 
     override suspend fun logout() {
         runCatching { webClient.logout() }

@@ -114,21 +114,26 @@ import com.campushub.feature.services.WebViewScreen
 import com.campushub.feature.wanxiao.WanxiaoCodeFullScreen
 import com.campushub.feature.wanxiao.WanxiaoFlow
 import com.campushub.feature.services.ServicesScreen
+import com.campushub.core.common.CampusResult
 import com.campushub.core.data.AppSettings
 import com.campushub.core.data.DarkMode
 import com.campushub.core.data.SettingsStore
 import com.campushub.feature.chaoxing.ChaoxingController
 import com.campushub.service.contract.CampusService
+import com.campushub.service.contract.SessionCheck
 import com.campushub.service.contract.SessionState
 import com.campushub.service.quzhi.protocol.QzxyClient
 import com.campushub.service.tmall.protocol.TmallClient
 import com.campushub.service.wanxiao.protocol.WanxiaoClient
 import com.campushub.service.daomeng.protocol.DaomengWebClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.context.GlobalContext
 
 /** 已接入、可直接进入流程页的服务 id；其余（如胖乖）进入说明页 */
@@ -260,6 +265,7 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
         }
     }
     var sessionStates by remember { mutableStateOf<Map<String, SessionState>>(emptyMap()) }
+    var wanxiaoStudentNo by remember { mutableStateOf<String?>(null) }
     val reloadSessions: () -> Unit = {
         timetableScope.launch { sessionStates = loadSessionStates(services) }
     }
@@ -267,6 +273,50 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
     LaunchedEffect(currentRoute) {
         if (currentRoute == "me" || currentRoute == "services") reloadSessions()
     }
+    // 旧版本保存的学习通账号没有学号字段；进入“我的”时补拉一次资料，让大卡片能展示学号。
+    LaunchedEffect(currentRoute, chaoxing.account?.studentNo) {
+        val account = chaoxing.account
+        if (currentRoute == "me" && account != null && account.studentNo.isBlank()) {
+            chaoxing.refreshAccountProfile()
+        }
+    }
+    var sessionChecking by remember { mutableStateOf(false) }
+    var lastSessionCheckAt by remember { mutableStateOf<Long?>(null) }
+    var sessionCheckNotes by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val checkSessions: () -> Unit = {
+        if (!sessionChecking) {
+            sessionChecking = true
+            timetableScope.launch {
+                try {
+                    val checks = checkSessionStates(services)
+                    sessionStates = checks.mapValues { it.value.state }
+                    sessionCheckNotes = checks.mapNotNull { (id, check) ->
+                        check.note?.takeIf { it.isNotBlank() }?.let { id to it }
+                    }.toMap()
+                    lastSessionCheckAt = System.currentTimeMillis()
+                    chaoxing.syncAccountFromStorage()
+                } finally {
+                    sessionChecking = false
+                }
+            }
+        }
+    }
+    // 学号优先取完美校园卡资料里的官方学号；未登录完美校园时回退到学习通登录名。
+    LaunchedEffect(currentRoute, sessionStates["wanxiao"], lastSessionCheckAt) {
+        if (sessionStates["wanxiao"] != SessionState.ACTIVE) {
+            wanxiaoStudentNo = null
+            return@LaunchedEffect
+        }
+        if (currentRoute != "me") return@LaunchedEffect
+        val result = withContext(Dispatchers.IO) {
+            runCatching { GlobalContext.get().get<WanxiaoClient>().cardInfo() }.getOrNull()
+        }
+        if (result is CampusResult.Success) {
+            result.data.studentNo.trim().takeIf { it.isNotBlank() }?.let { wanxiaoStudentNo = it }
+        }
+    }
+    val resolvedStudentNo: String? = wanxiaoStudentNo
+        ?: timetablePresenter.account?.studentNo?.takeUnless { looksLikePhoneNumber(it) }
     val openService: (String) -> Unit = { id ->
         if (id in openableServiceIds) {
             navController.navigate(id) { launchSingleTop = true }
@@ -417,6 +467,11 @@ fun CampusHubRoot(chaoxing: ChaoxingController) {
                         services = services,
                         sessionStates = sessionStates,
                         chaoxingName = timetablePresenter.account?.name,
+                        chaoxingStudentNo = resolvedStudentNo,
+                        sessionCheckInProgress = sessionChecking,
+                        lastSessionCheckAt = lastSessionCheckAt,
+                        sessionCheckNotes = sessionCheckNotes,
+                        onCheckSessions = checkSessions,
                         onOpenService = openService,
                         onLogout = { id ->
                             timetableScope.launch {
@@ -857,6 +912,31 @@ private fun CodeScreen(serviceId: String?, onBack: () -> Unit) {
 private suspend fun loadSessionStates(services: List<CampusService>): Map<String, SessionState> = coroutineScope {
     val deferred = services.map { service ->
         async(Dispatchers.IO) { runCatching { service.sessionState() }.getOrDefault(SessionState.NOT_CONFIGURED) }
+    }
+    services.map { it.descriptor.id }.zip(deferred.awaitAll()).toMap()
+}
+
+private const val SESSION_CHECK_TIMEOUT_MS = 8_000L
+
+private fun looksLikePhoneNumber(value: String?): Boolean {
+    val text = value?.trim().orEmpty()
+    return text.length == 11 && text.firstOrNull() == '1' && text.all { it.isDigit() }
+}
+
+/** 一键检测：并发向每个服务确认登录态；失败/超时保留本地状态并附上原因。 */
+private suspend fun checkSessionStates(services: List<CampusService>): Map<String, SessionCheck> = coroutineScope {
+    val deferred = services.map { service ->
+        async(Dispatchers.IO) {
+            val local = runCatching { service.sessionState() }.getOrDefault(SessionState.NOT_CONFIGURED)
+            val checked = try {
+                withTimeoutOrNull(SESSION_CHECK_TIMEOUT_MS) { service.checkSession() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SessionCheck(local, "登录态检测失败：${e.message ?: e::class.java.simpleName}")
+            }
+            checked ?: SessionCheck(local, "登录态检测超时，请稍后重试")
+        }
     }
     services.map { it.descriptor.id }.zip(deferred.awaitAll()).toMap()
 }

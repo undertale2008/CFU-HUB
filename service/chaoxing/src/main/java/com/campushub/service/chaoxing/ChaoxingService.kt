@@ -1,5 +1,6 @@
 package com.campushub.service.chaoxing
 
+import com.campushub.core.common.CampusResult
 import com.campushub.service.contract.CampusService
 import com.campushub.service.contract.Capability
 import com.campushub.service.contract.Readiness
@@ -8,7 +9,9 @@ import com.campushub.core.data.CredentialStore
 import com.campushub.service.chaoxing.protocol.ChaoxingClient
 import com.campushub.service.chaoxing.protocol.ChaoxingCookieJar
 import com.campushub.service.chaoxing.protocol.ChaoxingSessionStore
+import com.campushub.service.contract.SessionCheck
 import com.campushub.service.contract.SessionState
+import com.campushub.service.contract.toSessionCheck
 import org.koin.dsl.module
 
 class ChaoxingService(private val client: ChaoxingClient) : CampusService {
@@ -44,6 +47,16 @@ class ChaoxingService(private val client: ChaoxingClient) : CampusService {
                 onSuccess = { if (it != null) SessionState.ACTIVE else SessionState.LOGIN_REQUIRED },
                 onFailure = { SessionState.LOGIN_REQUIRED },
             )
+
+    override suspend fun checkSession(): SessionCheck {
+        val local = sessionState()
+        if (local != SessionState.ACTIVE) return SessionCheck(local)
+        return when (val result = runCatching { client.fetchAccount() }.getOrNull()) {
+            is CampusResult.Success -> SessionCheck(SessionState.ACTIVE)
+            is CampusResult.Failure -> result.message.toSessionCheck(local)
+            null -> SessionCheck(local, "登录态检测失败：网络异常")
+        }
+    }
 
     override suspend fun logout() {
         runCatching { client.logout() }

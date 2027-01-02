@@ -33,6 +33,12 @@ internal object ChaoxingParsing {
         null
     }
 
+    /** 账号资料里的学号：优先显式学号字段，否则用学习通登录名 uname/loginName。 */
+    fun parseAccountStudentNo(info: JsonObject): String =
+        listOf("studentNo", "stuNo", "studentno", "xh", "uname", "loginName")
+            .firstNotNullOfOrNull { key -> info.str(key)?.takeIf { it.isNotBlank() } }
+            .orEmpty()
+
     /** 活动列表：`{data:{activeList:[...], ext:...}}` 或 `{activeList:[...]}` */
     fun parseActivities(body: String, courseId: String, classId: String, courseName: String): List<ChaoxingActivity>? {
         val root = parseObject(body) ?: return null

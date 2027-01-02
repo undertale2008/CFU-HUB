@@ -9,6 +9,18 @@ import org.junit.Test
 
 class ChaoxingParsingTest {
     @Test
+    fun accountStudentNo_prefersExplicitFieldAndFallsBackToUname() {
+        val explicit = ChaoxingParsing.parseObject("""{"studentNo":"2023123456","uname":"phone"}""")!!
+        assertEquals("2023123456", ChaoxingParsing.parseAccountStudentNo(explicit))
+
+        val unameOnly = ChaoxingParsing.parseObject("""{"uid":"1","name":"张三","uname":"2023123456"}""")!!
+        assertEquals("2023123456", ChaoxingParsing.parseAccountStudentNo(unameOnly))
+
+        val missing = ChaoxingParsing.parseObject("""{"uid":"1","name":"张三"}""")!!
+        assertEquals("", ChaoxingParsing.parseAccountStudentNo(missing))
+    }
+
+    @Test
     fun reviewPage_keepsReadOnlyQuestionsSeparateFromAnswerForm() {
         val work = ChaoxingParsing.parseWorkPage("""
             <script>var answer = '/work/phone/doHomeWork?workId=7';

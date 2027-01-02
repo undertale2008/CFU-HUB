@@ -17,6 +17,8 @@ data class ChaoxingAccount(
     val schoolName: String,
     val photoUrl: String = "",
     val units: List<ChaoxingUnit> = emptyList(),
+    /** 学习通账号资料里的登录名（通常是学号/工号）；资料接口不提供独立学号字段时用它 */
+    val studentNo: String = "",
 )
 
 @Serializable
